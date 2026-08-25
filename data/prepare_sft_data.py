@@ -183,16 +183,29 @@ def _adapt_record(rec: dict, source_name: str) -> dict | None:
     """
     外部记录 → 统一 SFT 格式的最小适配。
 
-    字段名以「实测为准」并随版本漂移，这里只做尽力提取（D0-23 实查：
-    OptiBench 的答案在 results 字段，形如 "{'最大利润': '3600.0'}" 的字符串化字典）。
-    必须同时找到题目文本与解答文本，否则返回 None 计入失败数。
+    字段名以「实测为准」（D0-23/D0-25 逐一打开看过）：
+    - ReSocratic: question + nl_solution(逐步建模markdown) + code_solution(pyscipopt)
+      → 组装成与我们迭代轨迹同构的 <think> 格式，这是它适合做 SFT 主粮的原因
+    - OptiBench: 只有 results 字符串化字典（无推理过程），默认不进 SFT（见 D0-24）
+    找不到题目或解答的记录返回 None 计入失败数。
     """
     problem_text = rec.get("question") or rec.get("problem") or rec.get("input")
-    answer_text = (rec.get("solution") or rec.get("answer")
-                   or rec.get("output") or rec.get("results"))
+
+    if rec.get("nl_solution") and rec.get("code_solution"):      # ReSocratic 分支
+        answer_text = (
+            "<think>\n建模：\n"
+            f"{rec['nl_solution']}\n"
+            "```python\n"
+            f"{rec['code_solution']}\n"
+            "```\n</think>"
+        )
+    else:                                                        # 通用兜底链
+        answer_text = (rec.get("solution") or rec.get("answer")
+                       or rec.get("output") or rec.get("results"))
+
     if not problem_text or not answer_text:
         return None
-    uid = rec.get("id") or rec.get("index") or len(problem_text)
+    uid = rec.get("id") or rec.get("index") or hash(problem_text) % 10**8
     return {
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},

@@ -16,13 +16,14 @@ D0-23 实查修正：计划文档只给了数据集名字，最初版本脚本�
     gh api（api.github.com）稳定 —— 所以普通文件走 gh api，LFS 大文件走 media 直链。
 
 SearchBench（计划文档的"约束修改过防泄露测试集"）：
-    ❌ 未能定位官方源。HF 搜索命中的 SearchBench 均为网页检索/代码检索领域，非 OR。
-    处置：held-out 的 optibench_holdout.jsonl（200 题）+ 自研 test 划分承担
-    "未见题评测"职责；若后续确认其来源再接入（见 DEVLOG D0-24）。
+    ❌ 已确认为计划文档笔误（D0-25）：真实的 SearchBench 是 2024 年的搜索问题
+    benchmark（A*/回溯逻辑谜题），与运筹优化无关。其"未见题评测"职责由
+    optibench_holdout(200) + nl4opt/mamo/industryor 评测池 + 自研 test 承担。
 
 用法：
     python scripts/download_datasets.py --all
     python scripts/download_datasets.py --dataset optibench   # 小文件先到先用
+    python scripts/download_datasets.py --dataset industryor  # HF镜像评测池
 """
 
 from __future__ import annotations
@@ -45,6 +46,18 @@ SOURCES = {
     "resocratic": ("synthetic_data/resocratic-29k.json", "resocratic", True),
 }
 
+# ---------------------------------------------------------------------------
+# 评测池数据集（D0-25）：均在 HF CardinalOperations 组织下，走镜像直链。
+# 它们只有「题面+答案」无推理过程 → 按 D0-24 政策只做 held-out 评测，不进 SFT。
+# 实测条数：NL4OPT 245 / MAMO EasyLP 652 + ComplexLP 211 / IndustryOR 100。
+# ---------------------------------------------------------------------------
+HF_MIRROR_SOURCES = {
+    "nl4opt": ("CardinalOperations/NL4OPT", "NL4OPT_with_optimal_solution.json", "nl4opt"),
+    "mamo_easylp": ("CardinalOperations/MAMO", "MAMO_EasyLP.json", "mamo"),
+    "mamo_complexlp": ("CardinalOperations/MAMO", "MAMO_ComplexLP.json", "mamo"),
+    "industryor": ("CardinalOperations/IndustryOR", "IndustryOR.json", "industryor"),
+}
+
 
 def _gh_api_bytes(repo_path: str) -> bytes:
     """gh api 拉文件内容（≤1MB 的普通文件；base64 由 jq 解码）。"""
@@ -61,6 +74,12 @@ def _curl_lfs(repo_path: str, dest: Path) -> None:
     url = f"{LFS_BASE}/{repo_path}"
     subprocess.run(["curl", "-L", "-C", "-", "--retry", "3", url, "-o", str(dest)],
                    check=True)
+
+
+def _curl_hf(repo_id: str, filename: str, dest: Path) -> None:
+    """HF 镜像直链（评测池数据集都在 CardinalOperations 组织下）。"""
+    url = f"https://hf-mirror.com/datasets/{repo_id}/resolve/main/{filename}"
+    subprocess.run(["curl", "-L", "--retry", "3", url, "-o", str(dest)], check=True)
 
 
 def _to_jsonl(src: Path) -> Path:
@@ -92,32 +111,43 @@ def _to_jsonl(src: Path) -> Path:
 
 
 def download_one(name: str) -> None:
-    repo_path, local_dir, is_lfs = SOURCES[name]
-    target_dir = cfg.RAW_DIR / local_dir
-    target_dir.mkdir(parents=True, exist_ok=True)
-    filename = Path(repo_path).name
-    dest = target_dir / filename
+    if name in SOURCES:                                   # 训练侧：GitHub 官方仓
+        repo_path, local_dir, is_lfs = SOURCES[name]
+        target_dir = cfg.RAW_DIR / local_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        filename = Path(repo_path).name
+        dest = target_dir / filename
 
-    if dest.exists() and dest.stat().st_size > 1000:
-        print(f"  ⏭️ {name} 已存在({dest.stat().st_size>>10}KB)，跳过下载")
-    elif is_lfs:
-        print(f"  ▶ LFS 大文件直链下载 {filename}（~138MB，慢网请耐心/可断点续传）")
-        _curl_lfs(repo_path, dest)
-    else:
-        print(f"  ▶ gh api 下载 {filename}")
-        dest.write_bytes(_gh_api_bytes(repo_path))
-
-    _to_jsonl(dest)
+        if dest.exists() and dest.stat().st_size > 1000:
+            print(f"  ⏭️ {name} 已存在({dest.stat().st_size>>10}KB)，跳过下载")
+        elif is_lfs:
+            print(f"  ▶ LFS 大文件直链下载 {filename}（~138MB，慢网请耐心/可断点续传）")
+            _curl_lfs(repo_path, dest)
+        else:
+            print(f"  ▶ gh api 下载 {filename}")
+            dest.write_bytes(_gh_api_bytes(repo_path))
+        _to_jsonl(dest)
+    else:                                                 # 评测池：HF 镜像直链
+        repo_id, filename, local_dir = HF_MIRROR_SOURCES[name]
+        target_dir = cfg.RAW_DIR / local_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest = target_dir / filename
+        if dest.exists() and dest.stat().st_size > 1000:
+            print(f"  ⏭️ {name} 已存在({dest.stat().st_size>>10}KB)，跳过下载")
+        else:
+            print(f"  ▶ HF镜像下载 {repo_id}/{filename}")
+            _curl_hf(repo_id, filename, dest)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--all", action="store_true")
-    ap.add_argument("--dataset", choices=list(SOURCES))
+    ap.add_argument("--dataset",
+                    choices=list(SOURCES) + list(HF_MIRROR_SOURCES))
     args = ap.parse_args()
 
     cfg.ensure_dirs()
-    names = list(SOURCES) if args.all else [args.dataset]
+    names = (list(SOURCES) + list(HF_MIRROR_SOURCES)) if args.all else [args.dataset]
     if not names:
         ap.error("需要 --all 或 --dataset")
 
@@ -128,9 +158,6 @@ def main() -> None:
         except Exception as e:                              # noqa: BLE001
             print(f"  ❌ {name} 失败: {type(e).__name__}: {e}")
             print("     该阶段可跳过，pipeline 对缺失外部数据是容错的")
-
-    print("\n⚠️ SearchBench 官方源未定位（详见本文件头注释），"
-          "当前以 optibench_holdout(200题)+自研test 承担未见题评测")
 
 
 if __name__ == "__main__":

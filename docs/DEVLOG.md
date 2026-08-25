@@ -277,16 +277,46 @@ torch/vllm 这类大包直连官方源大概率同样卡住，**开训前先把�
 - SearchBench 未定位到官方源 → 其"防背答案测试集"职责由
   optibench_holdout + 自研 test 承担；面试被问就说清这个替代方案与理由。
 
+### 💡 D0-25 SearchBench 笔误确认 + 评测池数据集落地
+
+**用户亲自核实了 SearchBench 疑点**：它是 2024 年提出的搜索问题 benchmark
+（A* 搜索、回溯等逻辑谜题，GPT-4 正确率仅 1.4%），与运筹优化完全无关 ——
+计划文档 §2.1 把它写成"约束修改过的 OR 测试集"确系笔误。教训记档：
+**引用数据集前先打开实物看一条样本，名字对得上≠领域对得上。**
+
+用户同时给出修正后的 OR 数据集清单。逐一查证官方源并下载：
+
+| 数据集 | 官方源 | 实测条数 | 文档口径 | 用途定位 |
+|:--|:--|:--|:--|:--|
+| OptiBench | GitHub yangzhch6/ReSocratic | 605 | 文档写816 ❌ | held-out 主池(200) |
+| ReSocratic-29k | 同上(LFS 138MB) | **29164** ✓ | 29k ✓ | SFT 主粮 |
+| NL4OPT | HF CardinalOperations/NL4OPT | **245** | 表格写289 ⚠️ | 评测池 |
+| MAMO EasyLP | HF CardinalOperations/MAMO | **652** ✓ | 652 ✓ | 评测池 |
+| MAMO ComplexLP | 同上 | **211** ✓ | 211 ✓ | 评测池 |
+| IndustryOR | HF CardinalOperations/IndustryOR | **100** ✓ | 100 ✓ | 评测池(工业级叙事) |
+| ORQA / BWOR | — | — | — | 不采用(QA格式/规模过小) |
+
+发现：NL4OPT/MAMO/IndustryOR 三个基准同属 HF 的 **CardinalOperations** 组织
+（港中深运营研究组），镜像直链秒下。字段统一为 en_question/en_answer。
+
+数据卫生结论（沿用 D0-24 政策）：这批评测池数据只有"题面+最终答案"、
+无推理过程 → 全部不进 SFT，只做未见题评测。当前评测池总量：
+200(OptiBench holdout) + 245 + 863 + 100 = **1408 题未见题**，
+远超原计划单靠 SearchBench 的设计。
+
+工程落点：download_datasets.py 已扩展 `--dataset nl4opt/mamo_*/industryor`
+（HF 镜像直链）；外部题接入 evaluate.py 的降级评估模式仍列遗留事项 #4
+（无 validator 时只能核对答案+gap，不能独立重算约束）。
+
 ### 📋 遗留事项（按优先级）
 
 | # | 事项 | 触发时机 |
 |:--|:--|:--|
 | 1 | R1/R2 轨迹代码 stub 升级为可独立运行脚本 | 服务器实跑后若 SFT 格式合规率低 |
 | 2 | verl 多轮 agent-loop（执行反馈进上下文）| GRPO 单轮版收敛后的增强实验 |
-| 3 | SearchBench 官方源定位（或确认其不存在，文档笔误）| 有网络深挖论文引用时 |
-| 4 | optibench_holdout 接入 evaluate.py（外部题无 validator，需降级评估模式）| 需要更大规模未见题评测时 |
-| 5 | 反思质量分升级 LLM-as-judge | 人工抽检发现启发式分与人工分背离 |
-| 6 | SFT 规模参数依据实跑时长回填 | Day 2 SFT 完成 |
+| 3 | 外部评测池(nl4opt/mamo/industryor/optibench_holdout)接入 evaluate.py 降级评估模式 | 需要大规模未见题评测时 |
+| 4 | 反思质量分升级 LLM-as-judge | 人工抽检发现启发式分与人工分背离 |
+| 5 | SFT 规模参数依据实跑时长回填 | Day 2 SFT 完成 |
 
 ---
 
