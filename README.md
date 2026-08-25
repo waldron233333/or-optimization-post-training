@@ -15,7 +15,7 @@
 
 ```
 ┌─────────────── 数据层 ───────────────┐
-│ 自研20题(VRP/EOQ/选址/网络设计)        │
+│ 自研80题(VRP/EOQ/选址/网络设计)        │
 │ OptiBench LP子集 / ReSocratic / SearchBench │
 └──────────────┬───────────────────────┘
                ▼
@@ -57,7 +57,7 @@
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt          # 仅 numpy/ortools/pytest 等轻量依赖
 pytest tests/ -v                         # 全部单测
-python data/generate_self_built.py       # 生成自研20题并求解出 optimal_value
+python data/generate_self_built.py       # 生成自研80题并求解出 optimal_value
 ```
 
 ### 训练服务器（A800 80G，Ubuntu 22.04 + CUDA 12.4）

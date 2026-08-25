@@ -41,9 +41,11 @@ class DataConfig:
     """数据层配置。对应计划文档 §2.1 的四类数据来源。"""
 
     # ---- 自研运筹题（结合论文方向的领域验证集）----
-    # 4 个领域 × 每 domain 若干题；难度按 easy:medium:hard ≈ 1:2:1 分布。
-    # 总量默认 20 题（文档 §2.1 的数字），扩到 100 也只需改这里。
-    self_built_per_domain: int = 5
+    # 4 个领域 × 每 domain 题数；难度按 easy:medium:hard ≈ 1:2:2 循环分布。
+    # 计划文档 §2.1 原定 20 题(每域5)；D0-27 扩到 80(每域20)：生成成本近零，
+    # 却同时加厚 SFT/DPO/GRPO 三个阶段的底料，并把 test 划分扩到 16 题
+    # （4 题算命中率一格就是25%，统计太抖）。
+    self_built_per_domain: int = 20
     self_built_seed: int = 42          # 固定种子：保证每次生成的题目一致（可复现！）
 
     # ---- OptiBench（LP/MILP，官方实测 605 题，非文档写的 816；来源见 D0-23）----
@@ -56,10 +58,10 @@ class DataConfig:
     # ---- ReSocratic-29k（SFT 冷启动的逐步推理轨迹）----
     # 💡 D0-4 决策：7 天时间线下先用小子集跑通，进度允许再放大。
     sft_resocratic_sample: int = 2000
-    sft_self_built_include: bool = True    # 自研 20 题一定进 SFT（领域验证核心）
+    sft_self_built_include: bool = True    # 自研题一定进 SFT（领域验证核心）
 
-    # ---- SearchBench（约束修改过的测试集，防背答案）----
-    searchbench_max: int = 300
+    # （SearchBench 配置已删：D0-25 确认其为计划文档笔误，非 OR 数据集；
+    #   "防背答案"职责由 optibench_holdout + 外部评测池承担）
 
     train_ratio: float = 0.8           # 自研题 train/test 划分（按 domain 分层）
     split_seed: int = 42
