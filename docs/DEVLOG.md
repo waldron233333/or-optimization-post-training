@@ -69,3 +69,258 @@ $ which python3.10         # 不存在 —— 服务器要求 3.10，本地用 3
 ```
 
 ---
+
+## 2026-08-25 · Day 0（续）：全量代码实现中的设计决策
+
+> 本节按模块顺序记录「为什么这么写」。代码里的注释讲**这一行为什么**，
+> 这里讲**这个模块的取舍过程**。
+
+### 💡 D0-7 数据层：ground truth 的可信度设计
+
+自研 20 题不是手写题面+手填答案，而是「参数化实例生成 → OR-Tools 精确求解 →
+validator 自检通过才入库」的三段式流水线：
+
+- **求解器选型**：VRP 用 SCIP 三下标 MTZ 公式而不是 OR-Tools RoutingModel，
+  因为 RoutingModel 是启发式搜索、不给最优性证明 —— ground truth 要的是
+  certified optimum。EOQ 干脆不用 MIP：带容量约束的多品种 EOQ 有拉格朗日闭式解，
+  对乘子 λ 二分到机器精度，比任何离散化 MIP 都准。
+- **难度=规模**：easy/medium/hard 只放大实例尺寸（4→10 客户等），不改变建模套路。
+  刻意压小规模换「秒级出可证明最优」—— 题目大而解不准是自欺欺人。
+- **防作弊层**（`data/validators.py`）：validator 只信原始决策变量
+  （routes/order_quantities/assignments/flows），独立重算目标值再与模型自报值交叉核对。
+  模型可以谎报分数，但重算骗不过去 —— 这是 reward hacking 的第一道闸。
+  硬约束：validator 全部零第三方依赖（纯 stdlib），因为它们要在受限命名空间里 exec。
+- **踩坑①**：最初只把 validator 函数体抽成字符串存进数据集，结果函数引用了
+  模块级的 `_close`/`TOL`，在空命名空间里 NameError。修复 = 存「preamble+函数」
+  的完整可 exec 片段（`build_validator_program`），并加了回归测试
+  `test_validator_program_executes_standalone`。
+- **可复现性**：每题独立子种子 `seed-domain-idx`，增删题目不影响已有题目的内容。
+
+### 💡 D0-8 沙箱：与计划文档的一处刻意偏离
+
+文档 §4.4 的验证器示例用进程内 `exec(code, {"__builtins__": {}})`。没有采用：
+
+1. 空 builtins 挡不住 `import os`（而模型代码必须 import ortools）；
+2. 死循环/OOM 会直接打死训练主进程 —— GRPO 一步要跑
+   num_generations × batch 次模型代码，一次事故=一次训练崩溃。
+
+改为 subprocess 双进程方案（`verifier/sandbox_worker.py` + `sandbox.py`）：
+rlimit 三重限制（CPU 秒数/内存/文件大小）+ 墙钟超时 + **按进程组击杀**
+（`start_new_session=True` 后 `killpg`，只 kill 子进程杀不死 ortools 的线程池）。
+诚实定位写在代码注释里：这是「防训练事故」级沙箱，不是防黑客级；
+真要上强度见 runbook 的 docker/gVisor 建议。
+
+协议设计：结果优先读执行命名空间的 `result` 变量，回退扫描 stdout 里
+最后一行含 `objective` 的 JSON —— 兼容模型的自由发挥。
+worker 内 exec 用户代码时用 `redirect_stdout` 捕获输出（否则自己扫不到自己）。
+
+### 💡 D0-9 奖励函数：两处对文档公式的修正（面试主动讲的点）
+
+文档公式 `0.5·gap分 + 0.3·约束分 + 0.1·效率 + 0.1·反思` 有两个漏洞：
+
+1. 「目标值很近但约束违反」的样本能拿满 gap 分 —— 这是在奖励碰巧算对数字的
+   错误建模。修正：不可行 ⇒ gap 分清零。
+2. 报错轨迹给 -1 与"没写代码"同罪，梯度信号太粗。修正分级：
+   没代码 = -1.0；执行报错 = -0.5（有尝试行为，负得轻些）。
+
+反思质量分是词面启发式，存在 Goodhart 风险（堆关键词刷分）——权重压到 0.1
++ 评估阶段保留人工抽检，缓解手段写进了代码注释。后续可升级 LLM-as-judge。
+
+### 💡 D0-10 SFT 的 Retrieved Token Masking 实现
+
+RTM 不是口号，落在 `training/sft_train.py::SFTDataset`：
+completion 用 `return_offsets_mapping=True` 编码拿每个 token 的字符区间，
+与 `<execution_result>...</execution_result>` 的字符 span 求交集，
+交集 token 的 label 置 -100。prompt 整体也置 -100（只学回答不背题）。
+首样本打印 mask 比例，训练日志可追溯。
+
+### 💡 D0-11 SFT 轨迹合成的数据诚信边界
+
+三轮迭代轨迹（犯错→修正→收敛）由确定性启发式真实计算产生：
+R1 是故意漏掉关键约束类的构造解（真实跑出违规明细），
+R2 是可行但次优的朴素解（真实算出 gap），R3 用参考精确解。
+**没有任何数字是编造的**。已知限制：R1/R2 展示给模型的代码是示意版 stub
+（数值结果由生成器内部同逻辑的真实实现产生），后续应把 stub 升级为
+完全可独立运行的脚本 —— 记入下方「遗留事项」。
+
+### 💡 D0-12 DPO 三型拒绝样本
+
+A(一次性生成)/B(多轮仍次优)/C(目标函数错) 分别教三件事：
+要验证、要逼近最优、目标本身不能错。C 型的灵魂：错误目标值不是随手改数字，
+而是用**系统性错误公式真实重算**（VRP 用距离平方和 / EOQ 只算订货成本 /
+FL 只算运输成本 / ND 只算固定成本）—— 都是人类建模者真会犯的错。
+chosen 与 SFT 轨迹同源（复用 make_sample），保证两阶段分布一致。
+
+### 💡 D0-13 GRPO：verl 主 + TRL 备的双轨交付
+
+verl 版以 CLI 覆盖项形式写在 `scripts/train_grpo_verl.sh`（每个 flag 一行注释，
+OOM 应急参数直接标在脚本尾部）。TRL 备份在 `training/grpo_train_trl.py`，
+切换成本 = 一条命令。当前 rollout 采用单轮设定（模型一次输出完整迭代轨迹，
+reward 执行最终代码）；真·执行反馈进上下文的多轮 agent-loop 作为 verl 进阶项
+列入遗留事项 —— 单轮版已足够支撑全部四维 reward 与消融叙事。
+
+### 💡 D0-14 外部数据集 ID 不硬编码
+
+写下载脚本时开发机无法联网核实 OptiBench/ReSocratic/SearchBench 的准确
+HF repo id。硬编码一个记错的 ID 会在服务器上浪费排错时间 —— 改为运行时
+HF API 搜索（关键词+下载量排序挑最匹配），并支持 --repo-id 显式覆盖。
+找到确认后应回填 SEARCH_TERMS 注释（见脚本头）。
+
+### 💡 D0-15 评估器的 dummy 后端
+
+评估链路（格式提取→沙箱执行→独立校验→六指标聚合）不依赖 GPU 就能完整验证：
+dummy 后端用参考解包装成标准轨迹当假输出。这把「评估器对不对」和「模型好不好」
+解耦 —— 服务器上指标异常时能立刻排除评估器自身的 bug。
+
+---
+
+### 🐛 D0-18 「求解器太慢」的误诊与真凶：genexp 自由变量死循环
+
+**这是本项目目前最有教学价值的一个 debug 案例**，完整还原：
+
+1) **现象**：`python data/generate_self_built.py` 跑了 10 分钟无输出，
+   `ps` 看进程 98.7% CPU —— 第一反应：VRP 的三下标 MTZ 公式 LP 松弛弱 +
+   车辆对称性，hard 实例(10客户×3车)把 SCIP 磨爆了。
+2) **第一轮处置（基于错误假设）**：给 solve_vrp 加 60s 时限 + 写了
+   `tests/probe_vrp_timing.py` 打算实测各规模耗时再定难度尺寸。
+3) **疑点**：探针脚本连 n=4 的最小实例都 90 秒无输出 —— 规模假说崩塌，
+   问题不在求解器。
+4) **定位**：`faulthandler.dump_traceback_later(45, exit=True)` 拿到挂起时的
+   Python 栈 —— 卡在 `solve_vrp` line 111 的路径反解 `<genexpr>`，根本没进
+   SCIP 的 C 代码（否则栈会停在 `Solve()` 那行）。
+5) **对照实验**：手抄建模代码内联重跑 + dump 最优弧 → 弧集合是合法回路
+   （如 `[(0,2),(1,0),(2,3),(3,1)]`），建模无误；但用真函数跑同一实例必挂
+   ⇒ 差异锁定在反解代码本身。
+6) **根因**：
+   ```python
+   cur = next(j for (i, jj, kk) in x if i == cur and kk == k and ...)
+   #         ^ yield 的 j 从未在 genexp 内绑定！
+   ```
+   生成器表达式有自己的作用域，`(i, jj, kk)` 是它的绑定名，而 yield 的
+   `j` 是自由变量 → 解析到外层函数残留的局部变量（line 92 循环结束后
+   `j == n_cust`）。于是无论最优弧指向哪，`cur` 永远被赋同一个值 → 死循环。
+   上一行的 start 查找恰好写成 `(i, j, kk)` 所以侥幸正确 —— 这种
+   「一行对一行错」的同型代码是最阴险的 bug 形态。
+7) **修复**：统一改名为 `(ii, jj, kk)` 并逐字核对 yield 名 = 绑定名；
+   加回归测试 `test_vrp_route_reconstruction_terminates`。
+8) **误诊修正**：修好后探针实测 —— `n=4:0.1s / n=6:0.1s / n=8:2.9s /
+   n=10,K=3:8.6s`。SCIP 从来不慢，最初「加时限」的处置保留（防御性正确），
+   但「缩小实例规模」的结论撤回，DIFFICULTY_PLAN 维持 easy(4,1)/medium(8,2)/hard(10,3)。
+
+**方法论沉淀**：
+- 进程高 CPU ≠ 计算密集 —— 先用 faulthandler/py-spy 看栈，再决定优化哪；
+- 「对照实验」是定位利器：同输入分别喂『真函数』和『手抄版』，差异即嫌疑范围；
+- genexp/comprehension 的名字绑定规则值得背下来：
+  for 子句绑定的名字是局部的，其余名字全部向外层作用域查找。
+
+### 🐛 D0-17 本地装依赖卡死：PyPI 直连超时 → 换清华镜像
+
+`pip install -r requirements-local.txt` 直连 PyPI 超过 10 分钟无进展
+（site-packages 里只有 pip 自己）。处置：杀掉进程，换清华镜像源重装：
+
+```bash
+.venv/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements-local.txt
+```
+
+这条经验已同步写进 server_runbook 的 HF 镜像注意事项 —— 国内服务器上
+torch/vllm 这类大包直连官方源大概率同样卡住，**开训前先把镜像配好是省命的习惯**
+（pip 用清华/阿里源，HF 用 hf-mirror.com，modelscope 本身就是国内源）。
+
+### 🐛 D0-16 集成走查抓到的真 bug：INSTANCE 协议不一致
+
+写完所有模块后做了一遍跨模块协议走查（不运行、纯读代码），抓到一个
+单测很难第一时间暴露的集成 bug：
+
+- `reference_solvers.py` 生成的 `solution_code` 模板：`open(os.environ["INSTANCE_PATH"])`
+- 沙箱 worker 实际注入的是**全局变量** `INSTANCE`，从未设置 `INSTANCE_PATH`
+
+后果：评估器 dummy 后端/消融基线里「参考解进沙箱」的链路会 KeyError 崩掉。
+修复：worker 里两种约定都支持（设环境变量 + 注入全局变量），
+并在两处代码里注释了协议的双约定 —— 教训：**跨进程协议必须在单一地方定义**，
+后续如果再加第三种获取方式，应该把协议收敛到一个 constants 模块。
+
+### 📋 遗留事项（按优先级）
+
+| # | 事项 | 触发时机 |
+|:--|:--|:--|
+| 1 | R1/R2 轨迹代码 stub 升级为可独立运行脚本 | 服务器实跑后若 SFT 格式合规率低 |
+| 2 | verl 多轮 agent-loop（执行反馈进上下文）| GRPO 单轮版收敛后的增强实验 |
+| 3 | 数据集 repo id 回填 SEARCH_TERMS 注释 | download_datasets.py 首次成功运行 |
+| 4 | 反思质量分升级 LLM-as-judge | 人工抽检发现启发式分与人工分背离 |
+| 5 | SFT 规模参数依据实跑时长回填 | Day 2 SFT 完成 |
+
+---
+
+---
+
+## 2026-08-25 · Day 0（终）：本地真实运行 —— 5 个真 bug 与修复实录
+
+> 代码写完 ≠ 写对了。以下是首次真实执行暴露的问题，按发现顺序记录。
+> 最终状态：**pytest 33/33 通过**；20 题全部生成；SFT/DPO/GRPO 数据产物齐全；
+> dummy 后端评估链路六指标全通（100% 命中率证明的是「评估链路本身正确」，
+> 不是模型能力）。
+### 🐛 D0-19 ND validator 符号反了 —— 被自家自检闸门拦截
+
+生成器跑到 network_design 时 `[自检失败] 源点净流出 -45 ≠ 需求 45`。
+定位：`validate_nd` 累计时约定「流出记负、流入记正」，则源点 balance 应为 **-Q**，
+但判据写成了 `balance[s] == Q` —— 符号约定与检查方向相反。
+**亮点复盘：这正是生成器「带病不入库」机制的设计目的 —— 参考解过不了自家
+validator 就当场炸，错误数据永远进不了数据集。** 若无此闸门，这批题的
+ground truth 会带着错误的可行性判定流向 GRPO reward。
+
+### 🐛 D0-19b 随机图不连通导致 INFEASIBLE
+
+修完符号问题后第二题就 `status=INFEASIBLE`——纯随机撒弧根本不保证 s→t 可达。
+v2 修复：先铺一条容量≥需求的 s→t 骨干路径再补随机弧（构造性可行）。
+
+### 🐛 D0-20 沙箱三连 bug（同一轮测试暴露）
+
+1. **`__name__` 陷阱**：worker 把命名空间设为 `"__sandbox__"`，
+   而所有带 `if __name__ == "__main__":` 的脚本（含参考解模板）在 exec 下
+   只定义不执行 → 永远 no_result。改为 `"__main__"`，语义=「当脚本运行」。
+2. **函数名不匹配**：solution_code 模板调用通用名 `solve()`，
+   但注入源码定义的是 `solve_vrp/solve_eoq`… → NameError。模板加别名行
+   `solve = {solver_name}` 解决。
+3. **模块级 import 丢失**：solve_eoq 用了顶层的 `import math`，
+   而 `inspect.getsource` 只抽函数体 → 独立脚本里 `NameError: math`。
+   import 移入函数体，让被抽取的函数自包含。
+
+三条共同教训：**「代码在 A 环境能跑」≠「在 B 环境能跑」。跨环境搬运代码时，
+执行入口、名字解析、依赖导入三个点必须逐一确认。**
+
+### ⚙️ D0-21 沙箱墙钟(20s)误杀合法慢解
+
+dummy 评估 95% 命中率，唯一失败是 vrp_hard_003 —— 实测其 SCIP 求解需 ~30s，
+超过沙箱默认 timeout=20s 被击杀。修复：沙箱墙钟提到 60s 并与求解器时限对齐，
+注释里写明训练吞吐权衡（GRPO 单采样最长拖 60s，若成为瓶颈优先调小此值）。
+
+### 💡 D0-22 SFT 课程退化 → 拒绝采样 + 双骨干重构
+
+数据抽查发现 nd_hard_004 的三轮轨迹全是「gap=0% 已最优」—— R1 错误解
+竟然直接最优，教学叙事失效。量化：4/20 存在此退化（EOQ 的等比压缩启发式
+也太接近最优）。两步治理：
+
+1) **拒绝采样**：实例造好后算 R1/R2 gap，不满足阈值(R1≥5%/R2≥1%)就换子种子重造。
+   nd_medium_002 连续 12 次不达标 → 说明不是运气，是结构性缺陷；
+2) **双骨干构造**：ND 改为两条各承载 ~0.6Q 的 s→t 骨干路 —— 总容量可行、
+   单路径必然不够 ⇒ R1(全走最便宜路)必然违反容量。修复后所有题目 ≤4 次尝试收敛。
+
+方法论：**拒绝采样救得了个别样本，救不了系统性缺陷；连续拒绝就是在告诉你
+生成器有结构性问题。**
+
+### ✅ 本地验证最终状态
+
+```
+$ pytest tests/ -q
+33 passed in 5.91s
+
+$ python data/generate_self_built.py     # 20 题，双重质量闸门全过
+$ python data/prepare_sft_data.py        # 20 条三轮迭代轨迹
+$ python data/build_dpo_pairs.py         # 60 对偏好(3型×20)
+$ python training/prepare_grpo_parquet.py# train 16 / test 4
+$ python evaluation/evaluate.py --tag dummy_smoke --backend dummy \
+      --test data/processed/self_built_all.jsonl    # 六指标全通
+$ python evaluation/visualize.py         # figures/*.png + docs/case_study.md
+```
+
+---

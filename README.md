@@ -82,8 +82,8 @@ bash scripts/run_pipeline.sh             # SFT -> DPO -> GRPO -> eval 全流程
 ## 5. 里程碑（对齐计划文档 §7 时间线）
 
 - [x] M0: 骨架 + schemas
-- [ ] M1: 数据层（自研生成器 + 外部数据集接入）
-- [ ] M2: 验证器（≥8/10 通过标准，Day 1 checkpoint）
-- [ ] M3: SFT / DPO / GRPO 训练脚本
-- [ ] M4: 评估 + 消融 + 可视化
-- [ ] M5: 服务器实跑（等 GPU 到位）
+- [x] M1: 数据层（自研生成器 + 外部数据集接入）—— 20 题生成，pytest 33/33
+- [x] M2: 验证器（沙箱 + 独立校验 + 防作弊交叉核对）
+- [x] M3: SFT / DPO / GRPO 训练脚本（verl 主 + TRL 备；GPU 冒烟待服务器）
+- [x] M4: 评估 + 消融 + 可视化（dummy 后端本地验证链路全通）
+- [ ] M5: 服务器实跑（等 GPU 到位，照 `docs/server_runbook.md` 执行）

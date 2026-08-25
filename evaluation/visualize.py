@@ -30,6 +30,28 @@ from configs import pipeline_config as cfg              # noqa: E402
 STAGE_ORDER = ["baseline", "sft", "dpo", "grpo"]
 
 
+def setup_cjk_font() -> None:
+    """让 matplotlib 能画中文：按平台候选字体列表取第一个可用的。
+    不设置的话图里所有中文都是方框（DejaVu Sans 无 CJK 字形）——
+    服务器上若全部候选都缺失，apt install fonts-noto-cjk 一条命令解决。"""
+    import matplotlib.font_manager as fm
+
+    candidates = [
+        "PingFang SC", "Hiragino Sans GB", "Arial Unicode MS",   # macOS
+        "Noto Sans CJK SC", "WenQuanYi Zen Hei", "WenQuanYi Micro Hei",  # Linux
+        "Microsoft YaHei",                                        # Windows
+    ]
+    available = {f.name for f in fm.fontManager.ttflist}
+    for name in candidates:
+        if name in available:
+            import matplotlib
+            matplotlib.rcParams["font.family"] = [name]
+            matplotlib.rcParams["axes.unicode_minus"] = False    # 负号跟着字体走
+            return
+    print("  ⚠️ 未找到中文字体，图中中文将显示为方框"
+          "（Linux 服务器: apt install fonts-noto-cjk）")
+
+
 def load_eval(tag: str):
     path = cfg.OUTPUT_DIR / f"eval_{tag}.json"
     if not path.exists():
@@ -123,9 +145,10 @@ def plot_reward_curve() -> None:
 
 
 def export_case_study(evals: dict[str, dict], n_cases: int = 3) -> None:
-    """挑「有故事性」的 case：优先 grpo 阶段 optimal 与 invalid 各取其一，
-    展示模型从犯错到修正的完整过程 —— 面试素材的核心来源。"""
-    main_tag = next((t for t in ("grpo", "dpo", "sft") if t in evals), None)
+    """挑「有故事性」的 case：优先取训练后阶段（grpo>dpo>sft>其他），
+    在其中各找一个 optimal 与 invalid 样本，展示完整判定过程 —— 面试素材的核心来源。"""
+    priority = [t for t in ("grpo", "dpo", "sft", "baseline") if t in evals]
+    main_tag = priority[0] if priority else next(iter(evals), None)
     if not main_tag:
         print("  ⏭️ 无可用评估结果，跳过 case study")
         return
@@ -182,6 +205,7 @@ def main() -> None:
         print("没有任何评估结果可画。先跑 evaluation/evaluate.py --tag dummy_smoke --backend dummy")
         return
 
+    setup_cjk_font()
     plot_stage_comparison(evals)
     plot_gap_and_rounds(evals)
     plot_reward_curve()

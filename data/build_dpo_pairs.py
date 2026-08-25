@@ -123,7 +123,7 @@ def _compute_with_wrong_objective(domain: str, result: dict, instance: dict) -> 
                          ((int(k), val) for k, val in result["assignments"].items())), 2)
     # network_design
     arcs = instance["arcs"]
-    return round(sum(a["fixed"] for a, arc in enumerate(arcs)
+    return round(sum(arc["fixed"] for a, arc in enumerate(arcs)
                      if result["flows"].get(str(a), 0) > 0), 2)
 
 

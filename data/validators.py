@@ -179,8 +179,8 @@ def validate_nd(result: dict, instance: dict) -> list[str]:
         return ["flows 缺失或弧数不符"]
 
     total_fixed, total_var = 0.0, 0.0
-    balance = [0] * instance["num_nodes"]
-    for a, arc in enumerate(arcs):
+    balance = [0] * instance["num_nodes"]    # 约定：流出记负、流入记正 ⇒
+    for a, arc in enumerate(arcs):           # 源点 balance=-Q，汇点 balance=+Q
         amt = flows.get(str(a), 0)
         if not isinstance(amt, (int, float)) or amt < 0:
             errs.append(f"弧{a} 流量非法: {amt!r}")
@@ -193,10 +193,12 @@ def validate_nd(result: dict, instance: dict) -> list[str]:
             balance[arc["v"]] += amt
         total_var += arc["unit"] * amt
 
-    if balance[s] != Q:
-        errs.append(f"源点净流出 {balance[s]} ≠ 需求 {Q}")
-    if balance[t] != -Q:
-        errs.append(f"汇点净流入 {-balance[t]} ≠ 需求 {Q}")
+    # 🐛 历史bug(D0-19)：最初把源点判据写成 balance[s]==Q，与上面的累计约定相反，
+    #    导致所有合法解被判违规 —— 生成器自检当场拦截（这正是自检存在的意义）。
+    if balance[s] != -Q:
+        errs.append(f"源点净流出 {-balance[s]} ≠ 需求 {Q}")
+    if balance[t] != Q:
+        errs.append(f"汇点净流入 {balance[t]} ≠ 需求 {Q}")
     for node in range(instance["num_nodes"]):
         if node not in (s, t) and balance[node] != 0:
             errs.append(f"中间节点{node} 流量不守恒: {balance[node]}")

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import resource
 import sys
 
@@ -78,10 +79,19 @@ def main() -> int:
     if args.instance:
         with open(args.instance, encoding="utf-8") as f:
             instance = json.load(f)
+        # 同时支持两种题面获取约定：
+        #   全局变量 INSTANCE        —— GRPO 提示词教给模型的约定
+        #   环境变量 INSTANCE_PATH  —— reference_solvers 生成的 solution_code 模板
+        # （集成走查时发现的协议不一致 bug，两种都兼容才不会顾此失彼）
+        os.environ["INSTANCE_PATH"] = args.instance
 
     # 执行环境：给全量 builtins（模型代码要 import ortools/pandas 等，
     # 白名单方案不可行）；INSTANCE 是注入的全局题面参数。
-    namespace: dict = {"__name__": "__sandbox__", "INSTANCE": instance}
+    #
+    # 🐛 历史bug(D0-20)：__name__ 曾设为 "__sandbox__"，导致所有带
+    #    `if __name__ == "__main__":` 入口的脚本（包括参考解模板）在沙箱里
+    #    只定义不执行 → 永远 no_result。改为 "__main__"，语义=「当脚本运行」。
+    namespace: dict = {"__name__": "__main__", "INSTANCE": instance}
 
     # 捕获用户代码的 stdout：既防刷屏，又让 extract_result 能扫到它打印的结果行。
     # （注：ortools C++ 层的日志绕过这层重定向，但协议优先读 result 变量，不受影响。）

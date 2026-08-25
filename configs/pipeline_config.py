@@ -153,9 +153,13 @@ class SandboxConfig:
     一个死循环/内存爆炸就能卡死整个训练循环 —— 这是 §8 风险表里
     「OR-Tools求解太慢」的前置防线。
     """
-    timeout_seconds: float = 20.0      # 单次执行上限（OR 小题足够了）
-    mem_limit_mb: int = 1024           # RLIMIT_AS 1GB
-    cpu_seconds: int = 25              # RLIMIT_CPU 比 timeout 略宽
+    timeout_seconds: float = 60.0      # 墙钟上限，须 ≥ 参考求解器的 60s 时限，
+                                       # 否则评估 dummy 路径会把合法慢解误杀
+                                       # （实测 vrp_hard_003 求解需 ~30s，D0-21）
+    mem_limit_mb: int = 1024           # RLIMIT_AS 1GB（macOS 上不生效仅告警，Linux 正常）
+    cpu_seconds: int = 65              # RLIMIT_CPU 略宽于墙钟，双保险杀失控循环
+                                       # ⚠️ 训练吞吐权衡：GRPO 里一次采样最多拖 60s，
+                                       # 若实跑发现 reward 阶段成为瓶颈，优先调小这里
     max_output_bytes: int = 64 * 1024  # stdout/stderr 截断，防止刷爆日志
     solver_time_limit_s: float = 10.0  # 注入给模型代码的建议求解时限
 

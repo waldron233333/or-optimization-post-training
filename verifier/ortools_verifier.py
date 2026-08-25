@@ -93,6 +93,7 @@ def verify(
         )
 
     vr = VerificationResult(
+        status="feasible",               # 临时占位，下面按违规/gap 正式判定覆盖
         reported_objective=float(reported),
         optimal_value=optimal_value,
         elapsed_s=er.elapsed_s,

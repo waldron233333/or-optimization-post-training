@@ -117,3 +117,16 @@ def test_difficulty_scaling_changes_instance_size():
     hard, _, _ = make_vrp(random.Random(1), "hard")
     assert hard["num_customers"] > easy["num_customers"]
     assert hard["num_vehicles"] >= easy["num_vehicles"]
+
+
+def test_vrp_route_reconstruction_terminates():
+    """回归测试（DEVLOG D0-18）：路径反解的 genexp 曾因自由变量 `j`
+    解析到外层残留值导致 cur 永不推进、无限循环。本测试保证：
+    反解出的 routes 必须恰好覆盖全部客户且与 validator 和解。"""
+    from data.reference_solvers import solve_vrp
+
+    p = generate_domain("logistics_vrp", count=2, seed=5)[1]   # medium 规模即可
+    result = solve_vrp(p.instance)
+    visited = sorted(n for rt in result["routes"] for n in rt)
+    assert visited == list(range(1, p.instance["num_customers"] + 1))
+    assert VALIDATORS["logistics_vrp"](result, p.instance) == []

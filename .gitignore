@@ -13,6 +13,7 @@ outputs/*
 !outputs/.gitkeep
 logs/*.log
 wandb/
+.done/                      # run_pipeline.sh 的阶段完成标记
 
 # ===== 数据集原始文件（体积大，不入库；处理后的 jsonl 入库）=====
 data/raw/

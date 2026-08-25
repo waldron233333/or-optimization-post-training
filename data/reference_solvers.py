@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import inspect
 import json
-import math
 from typing import Callable
 
 # ---------------------------------------------------------------------------
@@ -42,6 +41,10 @@ def solve_vrp(instance: dict) -> dict:
     为什么用 MTZ 而不是 OR-Tools RoutingModel？
         RoutingModel 默认是启发式搜索，不提供最优性证明；
         小规模下 SCIP 直接给出 certified optimum，ground trust 更硬。
+
+    ⚠️ 实测教训（DEVLOG D0-18）：三下标 MTZ 公式的 LP 松弛很弱，
+    加上车辆互换对称性，10客户×3车的实例能让 SCIP 磨掉十几分钟。
+    所以必须：① 设时限，超时宁可报错也不给"假最优"；② 控制实例规模。
     """
     from ortools.linear_solver import pywraplp
 
@@ -54,6 +57,7 @@ def solve_vrp(instance: dict) -> dict:
     solver = pywraplp.Solver.CreateSolver("SCIP") or pywraplp.Solver.CreateSolver("CBC")
     if solver is None:
         raise RuntimeError("SCIP/CBC 均不可用，请检查 ortools 安装")
+    solver.SetTimeLimit(60_000)           # 毫秒。超时 → status=NOT_SOLVED，见下方检查
 
     nodes = range(n_cust + 1)             # 0=depot, 1..n=客户
     x = {}                                # x[i][j][k]
@@ -90,17 +94,27 @@ def solve_vrp(instance: dict) -> dict:
         sum(dist[i][j] * x[i, j, k] for (i, j, k) in x)
     )
     status = solver.Solve()
-    if status not in (pywraplp.Solver.OPTIMAL,):
-        raise RuntimeError(f"VRP 未证得最优: status={status}")
+    if status != pywraplp.Solver.OPTIMAL:
+        # 超时/不可行都不允许静默降级 —— ground truth 宁缺毋滥
+        raise RuntimeError(
+            f"VRP 未证得最优: status={status}（超时就缩小实例规模，别硬扛）"
+        )
 
     # 从 x 反解路径：沿弧走回仓库即得到一条 route（客户id列表，不含仓库）
+    # 🐛 历史bug(D0-18)：下面这行曾写成 `next(j for (i, jj, kk) in x ...)` ——
+    #    genexp 绑定的是 (i, jj, kk)，yield 的 j 却解析到外层循环残留的
+    #    局部变量 j(=n_cust)，导致 cur 永远不变、无限循环。
+    #    教训：genexp 内的每个名字要么在 for 子句显式绑定，要么明确来自闭包；
+    #    解包名和引用名必须逐字符一致。
     routes: list[list[int]] = []
     for k in range(K):
-        start = next(j for (i, j, kk) in x if i == 0 and kk == k and x[i, j, k].solution_value() > 0.5)
+        start = next(jj for (ii, jj, kk) in x
+                     if ii == 0 and kk == k and x[ii, jj, k].solution_value() > 0.5)
         route, cur = [], start
         while cur != 0:
             route.append(cur)
-            cur = next(j for (i, jj, kk) in x if i == cur and kk == k and x[i, jj, k].solution_value() > 0.5)
+            cur = next(jj for (ii, jj, kk) in x
+                       if ii == cur and kk == k and x[ii, jj, k].solution_value() > 0.5)
         if route:
             routes.append(route)
 
@@ -117,6 +131,11 @@ def solve_eoq(instance: dict) -> dict:
     为什么不用 MILP？—— 订货量是连续变量，离散化会引入系统性偏差，
     而 λ-二分能到机器精度。这个精度差正是后面 GRPO gap 奖励的区分度来源。
     """
+    # ⚠️ import 必须写在函数体内：本函数源码会被 inspect.getsource 抽出去
+    # 单独执行（build_solution_code），模块级 import 不会被带走 ——
+    # 否则独立脚本里 NameError: math（D0-20 调试实录）。
+    import math
+
     items = instance["items"]             # [{D,S,h,v}, ...]
     V = instance["warehouse_capacity"]
 
@@ -264,6 +283,8 @@ with open(os.environ["INSTANCE_PATH"], encoding="utf-8") as f:
 
 {solver_source}
 
+solve = {solver_name}          # 统一入口别名（协议约定：下游统一调 solve()）
+
 if __name__ == "__main__":
     result = solve(instance)
     print(json.dumps(result, ensure_ascii=False))
@@ -275,9 +296,12 @@ def build_solution_code(domain: str) -> str:
 
     用 inspect.getsource 而不是复制粘贴：源码与行为永远一致，
     避免「数据集里的代码」和「实际跑出 optimal_value 的代码」悄悄分叉。
+    🐛 历史bug(D0-20)：初版模板直接调 solve()，但注入的函数名是
+       solve_vrp/solve_eoq 等领域专名 → NameError。加别名行解决。
     """
     src = inspect.getsource(SOLVERS[domain])
-    return _RUNNER_TEMPLATE.format(solver_source=src)
+    return _RUNNER_TEMPLATE.format(solver_source=src,
+                                   solver_name=SOLVERS[domain].__name__)
 
 
 if __name__ == "__main__":

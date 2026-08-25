@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 仓库根入 
 
 from configs import pipeline_config as cfg                      # noqa: E402
 from data.schemas import Problem, dataset_stats, save_problems, split_dataset  # noqa: E402
-from data.validators import VALIDATORS, get_validator_code      # noqa: E402
+from data.validators import VALIDATORS, build_validator_program  # noqa: E402
 from data.reference_solvers import DOMAIN_TAG, SOLVERS, build_solution_code  # noqa: E402
 
 
@@ -156,23 +156,48 @@ def make_fl(rng: random.Random, difficulty: str):
 
 
 def make_nd(rng: random.Random, difficulty: str):
-    """Fixed-Charge 网络流：修哪些管道、各走多少流量。"""
-    spec = {"easy": (5, 7), "medium": (7, 11), "hard": (9, 15)}[difficulty]
+    """Fixed-Charge 网络流：修哪些管道、各走多少流量。
+
+    构造性可行性 + 构造性"次优性"（两次踩坑的最终形态，见 DEVLOG D0-19/D0-22）：
+      v1 纯随机撒弧 → 图可能不连通，求解器 INFEASIBLE；
+      v2 单骨干(容量≥Q) → 可行了，但"最便宜路径"几乎总恰好最优，
+         SFT 的 R1 教学叙事退化（拒绝采样都救不回 nd_medium）；
+      v3 双骨干：两条 s→t 路径各承载 ~0.6Q —— 总容量 1.2Q 保证可行，
+         但任何单一路径容量不足 ⇒ R1(全走最便宜路径)必然违反容量。
+    """
+    # 弧数下限 = 2*(n-1) 条双骨干 + 若干随机弧
+    spec = {"easy": (5, 11), "medium": (7, 16), "hard": (9, 21)}[difficulty]
     n_nodes, n_arcs = spec
-    arcs, seen = [], set()
-    while len(arcs) < n_arcs:
-        u, v = rng.randrange(n_nodes), rng.randrange(n_nodes)
-        if u == v or (min(u, v), max(u, v)) in seen and rng.random() < 0.7:
-            continue                            # 允许少量双向弧，但抑制重复
-        seen.add((min(u, v), max(u, v)))
-        arcs.append({
-            "u": u, "v": v,
-            "fixed": rng.randint(20, 80),       # 开弧固定投资
-            "unit": rng.randint(1, 6),          # 单位流量成本
-            "cap": rng.randint(15, 60),         # 弧容量：与需求同量级，保证可行
-        })
+
     s, t = 0, n_nodes - 1
     Q = rng.randint(25, 45)
+    half_cap = max(8, round(Q * rng.uniform(0.5, 0.65)))   # 单路必然装不下全部需求
+
+    arcs, seen = [], set()
+
+    def _add_arc(u, v, cap=None):
+        # 有向图：只去重同方向；允许 u→v 与 v→u 并存（现实中双向通道很常见）
+        if u == v or (u, v) in seen:
+            return False
+        seen.add((u, v))
+        arcs.append({
+            "u": u, "v": v,
+            "fixed": rng.randint(20, 80),           # 开弧固定投资
+            "unit": rng.randint(1, 6),              # 单位流量成本
+            "cap": cap if cap is not None else rng.randint(15, 60),
+        })
+        return True
+
+    # 双骨干：上行 0→1→…→n-1 与下行折返 0→(n-2)→…→1→(n-1)，节点不相重合的弧段
+    up = list(range(n_nodes))
+    down = [0] + list(range(n_nodes - 2, 0, -1)) + [n_nodes - 1]
+    for path in (up, down):
+        for u, v in zip(path[:-1], path[1:]):
+            _add_arc(u, v, cap=half_cap)
+
+    while len(arcs) < n_arcs:                       # 随机补弧增加拓扑多样性
+        _add_arc(rng.randrange(n_nodes), rng.randrange(n_nodes))
+
     instance = {
         "num_nodes": n_nodes, "arcs": arcs,
         "source": s, "sink": t, "demand": Q,
@@ -211,32 +236,85 @@ DIFFICULTY_PLAN = ["easy", "medium", "medium", "hard", "hard"]
 
 
 # ---------------------------------------------------------------------------
+# 教学叙事质量阈值（D0-22）：SFT 三轮轨迹要求「R1 违规或明显次优、R2 可行但次优」。
+# 实测 4/20 的随机实例会让 R1 启发式直接命中最优（如 ND 骨干路修得太便宜），
+# 叙事退化为三轮重复 —— 用拒绝采样保证课程质量：不达标就换子种子重造实例。
+# 阈值取 R1 gap≥5% / R2 gap≥1%：既过滤退化样本，又不至于为凑指标过度重生。
+# ---------------------------------------------------------------------------
+MIN_R1_GAP, MIN_R2_GAP = 0.05, 0.01
+
+
+def _curriculum_ok(domain: str, instance: dict, optimal: float) -> bool:
+    """检查该实例的 R1/R2 启发式结果是否满足教学叙事要求（不校验，只判 gap）。"""
+    from data.trajectory_synthesis import _ROUND_MAKERS
+
+    def gap_of(res):
+        if res is None:
+            return None
+        return abs(res["objective"] - optimal) / max(abs(optimal), 1e-9)
+
+    rounds = list(_ROUND_MAKERS[domain](instance, optimal))
+    r1_res, r1_errs = rounds[0]
+    r2_res, r2_errs = rounds[1] if len(rounds) > 1 else (None, [])
+
+    g1 = gap_of(r1_res)
+    # R1 若本身违规(infeasible)，叙事天然成立；否则要求明显次优
+    if not ((g1 is None) or bool(r1_errs) or (g1 >= MIN_R1_GAP)):
+        return False
+    g2 = gap_of(r2_res)
+    return (g2 is None) or bool(r2_errs) or (g2 >= MIN_R2_GAP)
+
+
+# ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 
-def generate_domain(domain: str, count: int, seed: int, log=print) -> list[Problem]:
-    """生成单个领域的全部题目：造实例 → 真实求解 → 自校验 → 组装 Problem。"""
+def generate_domain(domain: str, count: int, seed: int, log=print,
+                    max_attempts: int = 12) -> list[Problem]:
+    """生成单个领域的全部题目：造实例 → 真实求解 → 自校验 → 课程检查 → 组装。
+
+    双重质量闸门：
+      ① validator 自检 —— 参考解必须通过自家独立校验（防求解器/公式 bug）
+      ② 拒绝采样   —— R1/R2 必须满足教学叙事阈值（防 SFT 课程退化）
+    """
     tag = DOMAIN_TAG[domain]
     problems: list[Problem] = []
     solver = SOLVERS[domain]
 
     for idx in range(count):
         difficulty = DIFFICULTY_PLAN[idx % len(DIFFICULTY_PLAN)]
-        # 每题独立子种子：增删题目不影响已有题目的内容
-        rng = random.Random(f"{seed}-{domain}-{idx}")
-        instance, nl, mm = MAKERS[domain](rng, difficulty)
+        accepted = None
 
-        t0 = time.time()
-        result = solver(instance)                    # ← ground truth 在这里产生
-        solve_s = time.time() - t0
+        for attempt in range(max_attempts):
+            # 子种子含 attempt：同一题的重造同样可复现
+            rng = random.Random(f"{seed}-{domain}-{idx}-{attempt}")
+            instance, nl, mm = MAKERS[domain](rng, difficulty)
 
-        violations = VALIDATORS[domain](result, instance)   # 用自己的刀削自己的把柄
-        if violations:
-            raise RuntimeError(
-                f"[自检失败] {tag}_{idx:03d} 参考解未通过自家 validator:\n"
-                + "\n".join(violations)             # 有 bug 就当场炸，绝不带病入库
-            )
+            t0 = time.time()
+            result = solver(instance)                # ← ground truth 在这里产生
+            solve_s = time.time() - t0
 
+            violations = VALIDATORS[domain](result, instance)   # 自己的刀削自己的把柄
+            if violations:
+                raise RuntimeError(
+                    f"[自检失败] {tag}_{idx:03d}(attempt{attempt}) 参考解未通过自家 validator:\n"
+                    + "\n".join(violations)          # 有 bug 当场炸，绝不带病入库
+                )
+
+            if not _curriculum_ok(domain, instance, result["objective"]):
+                log(f"  ♻️ {tag}_{difficulty}_{idx:03d} attempt{attempt}: "
+                    f"叙事退化(R1/R2 过优)，重新造题")
+                continue
+
+            accepted = (instance, nl, mm, result, solve_s, attempt)
+            break
+
+        if accepted is None:
+            # 阈值是软约束：ground truth 正确性永远优先，叙事质量尽力而为
+            accepted = (instance, nl, mm, result, solve_s, max_attempts - 1)
+            log(f"  ⚠️ {tag}_{difficulty}_{idx:03d}: {max_attempts} 次尝试均叙事退化，采用最后一次")
+
+        instance, nl, mm, result, solve_s, attempt = accepted
         pid = f"{tag}_{difficulty}_{idx:03d}"
         problems.append(Problem(
             problem_id=pid,
@@ -249,9 +327,13 @@ def generate_domain(domain: str, count: int, seed: int, log=print) -> list[Probl
             iterations=[],                           # 轨迹留给 prepare_sft_data 合成
             source="self_built",
             instance=instance,
-            validator_code=get_validator_code(domain),
+            # 注意：存的是「preamble+函数+VALIDATE 别名」的完整可 exec 程序
+            # （verifier 直接 exec 后取 ns["VALIDATE"]），不是裸函数体 ——
+            # 裸函数体在空命名空间里找不到 _close/TOL 会 NameError（D0-7 踩坑）
+            validator_code=build_validator_program(domain),
         ))
-        log(f"  ✅ {pid}: optimal={result['objective']} ({solve_s:.2f}s)")
+        suffix = "" if attempt == 0 else f" [attempt {attempt}]"
+        log(f"  ✅ {pid}: optimal={result['objective']} ({solve_s:.2f}s){suffix}")
     return problems
 
 
