@@ -25,9 +25,16 @@ from configs import pipeline_config as cfg      # noqa: E402
 
 
 def load_tokenizer(model_name_or_path: str | None = None):
+    """分词器加载优先级：
+    显式参数 > $LOCAL_TOKENIZER_DIR(本地冒烟用,如 ModelScope 缓存目录)
+            > 配置里的服务器权重目录 > HF 在线名(review-R9 后为 2507 版)。
+    """
+    import os
     from transformers import AutoTokenizer
 
-    name = model_name_or_path or cfg.DEFAULT_MODEL.model_name_or_path
+    name = (model_name_or_path
+            or os.environ.get("LOCAL_TOKENIZER_DIR")
+            or cfg.DEFAULT_MODEL.model_name_or_path)
     try:
         tok = AutoTokenizer.from_pretrained(name, trust_remote_code=True)
     except OSError:
@@ -45,15 +52,17 @@ def load_base_model(model_name_or_path: str | None, smoke_test: bool, cpu: bool)
     from transformers import AutoModelForCausalLM
 
     if smoke_test:
-        # 随机初始化微型 Qwen3 结构：只保证张量形状与真实模型同构
+        # 随机初始化微型 Qwen3 结构：只保证张量形状与真实模型同构。
+        # 🔴 review-R1：曾把 CPU 冒烟的 vocab 缩到 2048 —— 但分词器是真实
+        #    Qwen3 词表(151669)，token id 越界直接 embedding 崩溃。
+        #    词表必须与真实模型一致；151936×64 嵌入矩阵才 ~39MB，CPU 无压力。
         from transformers import Qwen3Config
-        import transformers
 
         tiny_cfg = Qwen3Config(
-            vocab_size=151936 if not cpu else 2048,   # CPU 上连词表都缩小，快出结果
+            vocab_size=151936,               # 必须与真实 Qwen3 词表一致（见上）
             hidden_size=64, intermediate_size=128,
             num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
-            max_position_embeddings=1024,
+            max_position_embeddings=4096,
         )
         print("🧪 [SMOKE] 构造微型随机模型(hidden=64, layers=2)")
         return AutoModelForCausalLM.from_config(tiny_cfg)
@@ -71,23 +80,29 @@ def load_base_model(model_name_or_path: str | None, smoke_test: bool, cpu: bool)
 
 
 def attach_lora(model, smoke_test: bool = False):
-    """挂 LoRA。r/alpha/target_modules 全部来自 configs（§3.2 表）。"""
-    from peft import LoraConfig, get_peft_model
+    """挂 LoRA。r/alpha/target_modules 全部来自 configs（§3.2 表）。
 
-    if smoke_test:                       # 冒烟时目标模块名随微型结构变化，宽松匹配
-        targets = [".*q_proj.*", ".*k_proj.*", ".*v_proj.*", ".*o_proj.*"]
-    else:
-        targets = list(cfg.DEFAULT_MODEL.lora_target_modules)
+    🟡 review-R10：曾给冒烟模式传正则列表(".*q_proj.*") —— 但 peft 对
+    「列表」做的是精确后缀匹配，只有「单个字符串」才按正则解释。
+    真实模型与微型模型的模块后缀名相同(q_proj等)，统一用普通列表即可。
+    """
+    from peft import LoraConfig, get_peft_model
 
     lora = LoraConfig(
         r=cfg.DEFAULT_MODEL.lora_r,
         lora_alpha=cfg.DEFAULT_MODEL.lora_alpha,
         lora_dropout=cfg.DEFAULT_MODEL.lora_dropout,
-        target_modules=targets,
+        target_modules=list(cfg.DEFAULT_MODEL.lora_target_modules),
         bias="none",
         task_type="CAUSAL_LM",
     )
     model = get_peft_model(model, lora)
+    # 🔴 review-R2：LoRA + gradient_checkpointing 的经典坑——embedding 输出
+    # 不 require grad，反向传播在 checkpoint 边界报
+    # "element 0 of tensors does not require grad and does not have a grad_fn"。
+    # 冒烟模式关闭了 checkpointing 所以本地永远测不出来，服务器正式训练
+    # 第一步就崩。此调用幂等且无害，无条件执行。
+    model.enable_input_require_grads()
     model.print_trainable_parameters()
     return model
 

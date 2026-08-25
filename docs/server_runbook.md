@@ -68,7 +68,12 @@ tail -f logs/sft_run.log                     # 观察 loss 从 ~2+ 缓慢下降
 tensorboard --logdir outputs/sft_model       # 另一终端看曲线
 ```
 
-完成后评估：`python evaluation/evaluate.py --model outputs/sft_model/final --backend vllm --tag sft --limit 40`
+完成后先合并 adapter 再评估（vLLM 不认裸 PEFT 目录，review-R7）：
+
+```bash
+python training/merge_lora.py --adapter outputs/sft_model/final   # → outputs/merged_sft_model
+python evaluation/evaluate.py --model outputs/merged_sft_model --backend vllm --tag sft --limit 40
+```
 
 **检查点（Day 2）**: 格式合规率 >85% 才进 DPO；不达标 → 加大 SFT 数据量或 epoch。
 
@@ -79,13 +84,24 @@ python training/dpo_train.py --sft-model outputs/sft_model/final
 ```
 日志里关注 `rewards/chosen` 与 `rewards/rejected` 的 margin 是否逐渐拉开。
 
+## 4.5 合并 DPO（进 GRPO 前置）
+
+```bash
+python training/merge_lora.py --adapter outputs/dpo_model/final   # → outputs/merged_dpo_model
+```
+
 ## 5. GRPO（6-8h，最紧张的阶段）
 
 ```bash
-# 先 10 步试跑：把 train_grpo_verl.sh 里 trainer.total_steps 相关参数临时调小
-bash scripts/train_grpo_verl.sh outputs/dpo_model/final
+# 先 10 步试跑：把 trainer.total_steps 相关参数临时调小
+bash scripts/train_grpo_verl.sh outputs/merged_dpo_model
 tail -f logs/grpo_verl_*.log                 # 关注 reward 均值与 KL
 ```
+
+⚠️ verl 版本漂移提示：脚本里的 CLI 覆盖项以写稿时的 verl 为准。若启动报
+"unknown config key"，先跑 `python -m verl.trainer.main_ppo --help | grep <关键词>`
+或查 third_party/verl/examples/ppo_trainer.yaml 核对 flag 新名字（如
+ppo_micro_batch_size → ppo_micro_batch_size_per_device），改完再跑。
 
 | 症状 | 处置（§8 风险表落地版） |
 |:---|:---|
@@ -93,7 +109,7 @@ tail -f logs/grpo_verl_*.log                 # 关注 reward 均值与 KL
 | reward 全在 -1 | reward 函数没收到 ground_truth → 检查 parquet 的 `reward_model` 列 |
 | reward 不动 | 组内无区分度 → 提高 temperature 到 0.9 重试 |
 | NaN loss | KL 系数过大 → `kl_loss_coef` 0.01→0.001 |
-| verl 起不来（依赖地狱）| 切 TRL 备份：`python training/grpo_train_trl.py --base-model outputs/dpo_model/final` |
+| verl 起不来（依赖地狱）| 切 TRL 备份：`python training/grpo_train_trl.py --base-model outputs/merged_dpo_model` |
 
 ## 6. 终评 + 图表（Day 5）
 

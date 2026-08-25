@@ -17,3 +17,7 @@ pyarrow>=16.0              # 本地可验证 parquet 转换逻辑
 matplotlib>=3.8            # visualize.py 冒烟
 pytest>=8.0
 huggingface_hub>=0.24      # download_datasets.py 的搜索逻辑本地可测
+
+# ---- 冒烟测试扩展（可选，~2GB，用于本地 CPU 跑通训练脚本）----
+# torch/transformers/peft/trl/datasets/accelerate/tensorboard
+# 用法: pip install -i https://pypi.tuna.tsinghua.edu.cn/simple torch transformers peft trl datasets accelerate tensorboard

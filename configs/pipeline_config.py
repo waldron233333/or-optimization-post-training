@@ -33,7 +33,7 @@ FIGURE_DIR = REPO_ROOT / "figures"
 
 # 服务器上的模型缓存目录（A800 那台机器的数据盘）。
 # 本地开发时不会用到这个路径，只有 scripts/download_models.sh 会写它。
-SERVER_MODEL_DIR = "/mnt/agents/models/Qwen3-4B-Instruct"
+SERVER_MODEL_DIR = "/mnt/agents/models/Qwen3-4B-Instruct-2507"
 
 
 @dataclass
@@ -72,7 +72,10 @@ class ModelConfig:
     """基座与 LoRA 配置。数值对应计划文档 §3.2 训练配置表。"""
 
     model_name_or_path: str = SERVER_MODEL_DIR   # 服务器本地路径（离线可跑）
-    hf_fallback: str = "Qwen/Qwen3-4B-Instruct"  # modelscope/HF 在线名
+    # 🔴 review-R9：计划文档写的 "Qwen/Qwen3-4B-Instruct" 在 HF 上不存在！
+    # 真实存在的是 Qwen3-4B(混合思考) 和 Qwen3-4B-Instruct-2507(instruct 版)。
+    # 我们用后者：非思考模式的 instruct 模型，正配 SFT/GRPO 的快速迭代格式。
+    hf_fallback: str = "Qwen/Qwen3-4B-Instruct-2507"  # HF 在线名
 
     # LoRA 三件套：r=64/alpha=128 是常见配比(alpha=2r)；只挂 attention 层是
     # 「显存紧张时的保守选择」，MLP 层效果可能更好但显存 +30% 左右。

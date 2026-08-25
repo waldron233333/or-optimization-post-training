@@ -159,8 +159,13 @@ def main() -> None:
     from transformers import Trainer, TrainingArguments
 
     scfg = cfg.DEFAULT_SFT
-    tok = load_tokenizer(args.base_model or cfg.DEFAULT_MODEL.model_name_or_path
-                         if not args.smoke_test else None)
+    # 🟡 review-R3：原写法 `A or B if not smoke else None` 优先级晦涩。
+    # 冒烟模式传 None → common.load_tokenizer 会回退到在线 Qwen 分词器
+    # （本地跑需网络，必要时 export HF_ENDPOINT=https://hf-mirror.com）。
+    if args.smoke_test:
+        tok = load_tokenizer(None)
+    else:
+        tok = load_tokenizer(args.base_model or cfg.DEFAULT_MODEL.model_name_or_path)
     ds = SFTDataset(args.data, tok, scfg_maxlen(args), enable_rtm=not args.smoke_test,
                     limit=args.limit or (8 if args.smoke_test else None))
     print(f"数据集: {args.data} → {len(ds)} 条样本")

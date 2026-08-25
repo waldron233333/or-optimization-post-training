@@ -325,6 +325,68 @@ torch/vllm 这类大包直连官方源大概率同样卡住，**开训前先把�
 4. 拒绝采样在 80 题规模下触发 69 次——课程质量闸门在大规模下依然在工作，
    这正是当初把它做成自动机制而非人工抽查的回报。
 
+---
+
+## 2026-08-25 · Day 0（终²）：上线前全面 review —— 11 个问题与三脚本冒烟实录
+
+> 用户要求「review 所有代码，不要服务器买了才发现问题」。
+> 方法：静态精读全部模块 + **本地安装 CPU 版训练栈把三个训练脚本真实跑通**
+> （此前它们是纯"纸面代码"，一次都没执行过）。
+
+### 环境事实（冒烟基线）
+
+```
+torch 2.13.0(CPU) / transformers 5.15.1 / peft 0.20.0 / trl 1.10.0
+tokenizer: modelscope Qwen/Qwen3-4B-Instruct-2507 (仅分词器文件,~11MB)
+运行方式: LOCAL_TOKENIZER_DIR=<modelscope缓存> python training/<x>.py --smoke-test --cpu
+```
+
+### 🔴 训练必崩类（静态发现，未跑就修了）
+
+- **R1 词表越界**：冒烟微型模型曾把 vocab 缩到 2048，但分词器是真 Qwen 词表
+  (151669)，token id 越界 embedding 直接崩。教训：**同一条数据管线里
+  「分词器词表」和「模型词表」必须一致，任何"缩小的优化"都要过一遍兼容性**。
+- **R2 LoRA+梯度检查点崩溃**：`enable_input_require_grads()` 缺失，
+  正式训练第一步 backward 就报 "does not have a grad_fn"。冒烟模式关闭了
+  checkpointing 所以永远暴露不出——**最危险的 bug 藏在冒烟配置和正式配置的
+  差异里**。DPO 的 PeftModel.from_pretrained 分支同样补上（R6 一并修）。
+- **R4 TRL 整除约束**：GRPOConfig 要求 batch×accum 能被 num_generations 整除，
+  冒烟参数 1×1 vs 2 启动即报错。改 bs=2。
+- **R11 TRL 1.x API 漂移**：DPOConfig 删了 max_prompt_length；
+  GRPOConfig 同样没有；GRPOTrainer 构造签名也变了。**教训：requirements 里的
+  `>=` 下限约束在今天装出来的就是最新版，代码必须对着新版 API 写**。
+
+### 🟡 资源浪费/健壮性
+
+- R3 sft_train 的 tokenizer 参数三元表达式优先级晦涩 → 改显式分支。
+- R5 TRL 对话式 completion 可能是消息列表而非字符串 → reward 里统一归一化。
+- R6 dpo_train 非冒烟分支重复加载两次 4B 基座（显存翻倍）→ 单次加载。
+
+### 🔴 集成必崩类
+
+- **R7 vLLM 不认 PEFT adapter 目录**：evaluate.py 的 vllm 后端和 verl 的
+  model.path 都需要完整权重。新增 training/merge_lora.py，runbook/pipeline
+  在每个 vllm 评估和 GRPO 启动前插入合并步骤。
+- **R8 verl flag 漂移**：拉取上游 v0.7.1 的 ppo_trainer.yaml 实际核对，发现
+  ① rollout.mode 合法值是 sync/async（我写的 colocate 不存在）；
+  ② custom_reward_function 移到了 reward. 之下；
+  且 HEAD 正在重构 v1 结构 → setup_server.sh 改为钉住 --branch v0.7.1。
+  **教训：对迭代快的框架，部署脚本必须钉版本+对照该版本的默认配置写 flag。**
+- **R9 基座模型 ID 不存在**：计划文档写的 "Qwen/Qwen3-4B-Instruct" 在 HF 上
+  查无此模型！实测存在的是 Qwen3-4B(混合思考) 与 **Qwen3-4B-Instruct-2507**
+  （instruct 版）。configs/download_models.sh 全部修正。这是继 OptiBench 605≠816、
+  SearchBench 笔误之后，计划文档被实锤的第三处不精确。
+- **R10 peft target_modules 匹配规则**：列表=精确后缀匹配，单字符串才是正则。
+  曾传正则列表导致注入失败。真实/微型模型后缀名一致，统一普通列表。
+
+### ✅ 三脚本冒烟结果（CPU，微型随机模型）
+
+| 脚本 | 结果 | 关键观测 |
+|:--|:--|:--|
+| sft_train --smoke | ✅ 8 步 3.2s | RTM mask 比例打印正常；adapter 保存成功 |
+| dpo_train --smoke | ✅ 4 步 7s | rewards/margins=0.24、accuracies=1 —— trainer 接线完整 |
+| grpo_train_trl --smoke | ✅ 1 步 5s | **沙箱 reward 真实触发**：乱码输出得分 -1（error_penalty 如实生效）；frac_reward_zero_std=1 → 零优势 → loss=0，逻辑自洽 |
+
 ### 📋 遗留事项（按优先级）
 
 | # | 事项 | 触发时机 |

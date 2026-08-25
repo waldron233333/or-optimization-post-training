@@ -62,7 +62,7 @@ def main() -> None:
     from trl import DPOConfig, DPOTrainer
 
     dcfg = cfg.DEFAULT_DPO
-    tok = load_tokenizer(None if not args.smoke_test else None)
+    tok = load_tokenizer(None)      # 冒烟/正式都用 Qwen 分词器（本地需网络，见 common）
 
     rows = load_pairs(args.data, args.limit or (4 if args.smoke_test else None))
     ds = Dataset.from_list([
@@ -76,16 +76,19 @@ def main() -> None:
     ])
     print(f"偏好对: {len(ds)} 条（来源: {args.data}）")
 
-    # 冒烟模式：微型随机模型 + 同一副随机 LoRA，只验证 trainer 接线
-    model = load_base_model(None, args.smoke_test, args.cpu)
-    if not args.smoke_test:
-        from peft import PeftModel
-        print(f"加载 SFT adapter: {args.sft_model}")
-        model = PeftModel.from_pretrained(
-            load_base_model(resolve_model_arg(args), False, args.cpu), str(args.sft_model)
-        )
+    # 🔴 review-R6：原非冒烟分支把基座加载了两次(4B×2 显存翻倍浪费)，且
+    # PeftModel.from_pretrained 路径没有 attach_lora 里的 enable_input_require_grads，
+    # gradient_checkpointing 下会崩。统一改为单次加载 + 补调该函数。
+    import torch
+    from peft import PeftModel
+
+    if args.smoke_test:
+        model = attach_lora(load_base_model(None, True, args.cpu), True)
     else:
-        model = attach_lora(model, True)
+        print(f"加载基座 + SFT adapter: {resolve_model_arg(args)} + {args.sft_model}")
+        model = load_base_model(resolve_model_arg(args), False, args.cpu)
+        model = PeftModel.from_pretrained(model, str(args.sft_model))
+        model.enable_input_require_grads()   # 同 review-R2，gradient checkpointing 前置条件
     if args.cpu:
         model = model.float()
 
@@ -96,11 +99,12 @@ def main() -> None:
         gradient_accumulation_steps=1 if args.smoke_test else dcfg.grad_accum,
         learning_rate=dcfg.learning_rate,
         beta=dcfg.beta,                       # KL 系数：贴 reference 的力度
+        # 🔴 review-R11：TRL 1.x 移除了 DPOConfig.max_prompt_length，
+        # 长度控制只剩 max_length（prompt+completion 一起截）。
         max_length=1024 if args.smoke_test else dcfg.max_length,
-        max_prompt_length=512 if args.smoke_test else dcfg.max_prompt_length,
         logging_steps=1,
         save_steps=10_000_000 if args.smoke_test else 100,
-        bf16=(not args.cpu) and __import__("torch").cuda.is_available(),
+        bf16=(not args.cpu) and torch.cuda.is_available(),
         gradient_checkpointing=not args.smoke_test,
         report_to="tensorboard",
         remove_unused_columns=False,
@@ -115,7 +119,9 @@ def main() -> None:
     tok.save_pretrained(str(final_dir))
     print(f"✅ DPO adapter 已保存: {final_dir}")
     if not args.smoke_test:
-        print(f"下一步: bash scripts/train_grpo_verl.sh {final_dir}")
+        # review-R7：verl/vLLM 都只吃完整权重，先合并再进 GRPO/评估
+        print(f"下一步: python training/merge_lora.py --adapter {final_dir}")
+        print(f"然后:   bash scripts/train_grpo_verl.sh outputs/merged_dpo_model")
 
 
 if __name__ == "__main__":

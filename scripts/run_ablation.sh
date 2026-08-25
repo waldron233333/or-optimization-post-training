@@ -13,10 +13,14 @@ LIMIT="${LIMIT:-40}"          # 消融只测子集即可看出趋势，全量留
 for spec in "baseline:Qwen3基座:configs默认路径" ; do :; done
 
 echo "=== 消融矩阵 ==="
+# review-R7: adapter 目录必须先合并才能给 vLLM；已合并过则跳过(merge脚本幂等重建)
+[ -d outputs/merged_sft_model ] || python training/merge_lora.py --adapter outputs/sft_model/final
+[ -d outputs/merged_dpo_model ] || python training/merge_lora.py --adapter outputs/dpo_model/final
+
 python evaluation/evaluate.py --backend dummy --tag baseline --limit "$LIMIT"
-python evaluation/evaluate.py --model outputs/sft_model/final  --backend "$BACKEND" --tag sft  --limit "$LIMIT"
-python evaluation/evaluate.py --model outputs/dpo_model/final  --backend "$BACKEND" --tag dpo  --limit "$LIMIT"
-python evaluation/evaluate.py --model outputs/grpo_model       --backend "$BACKEND" --tag grpo --limit "$LIMIT"
+python evaluation/evaluate.py --model outputs/merged_sft_model  --backend "$BACKEND" --tag sft  --limit "$LIMIT"
+python evaluation/evaluate.py --model outputs/merged_dpo_model  --backend "$BACKEND" --tag dpo  --limit "$LIMIT"
+python evaluation/evaluate.py --model outputs/grpo_model        --backend "$BACKEND" --tag grpo --limit "$LIMIT"
 
 python evaluation/visualize.py --stages baseline sft dpo grpo
 echo "✅ 消融完成 → figures/ablation_metrics.png 与 outputs/eval_*.json"

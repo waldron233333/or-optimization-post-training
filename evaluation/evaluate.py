@@ -141,6 +141,8 @@ def evaluate_one(p, completion: str, latency_s: float) -> dict:
 
 
 def aggregate(records: list[dict]) -> dict:
+    if not records:
+        raise SystemExit("❌ 没有任何评估记录（测试文件为空或 --limit 0）")
     n = len(records)
     hit = sum(1 for r in records if r["status"] == "optimal")
     feas = sum(1 for r in records if r["status"] in ("feasible", "optimal"))
@@ -167,7 +169,9 @@ def aggregate(records: list[dict]) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default=None, help="adapter目录或合并后模型路径")
+    ap.add_argument("--model", default=None,
+                    help="vllm/hf 后端必须传**合并后**的完整模型目录"
+                         "(adapter 请先用 training/merge_lora.py 合并)；dummy 后端忽略")
     ap.add_argument("--test", type=Path, default=cfg.PROCESSED_DIR / "self_built_test.jsonl")
     ap.add_argument("--backend", choices=["vllm", "hf", "dummy"], default="dummy")
     ap.add_argument("--tag", required=True, help="输出文件标识，如 sft/dpo/grpo")

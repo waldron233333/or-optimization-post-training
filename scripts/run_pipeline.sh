@@ -43,18 +43,24 @@ for ((i = START_IDX; i < ${#STAGES[@]}; i++)); do
             ;;
         sft)
             run_stage sft_train      python training/sft_train.py --data data/processed/sft_train.jsonl
+            # review-R7: vLLM 不认裸 PEFT adapter，评估前必须合并
+            run_stage merge_sft      python training/merge_lora.py \
+                                         --adapter outputs/sft_model/final
             run_stage eval_sft       python evaluation/evaluate.py \
-                                         --model outputs/sft_model/final --backend vllm \
+                                         --model outputs/merged_sft_model --backend vllm \
                                          --tag sft --limit 40
             ;;
         dpo)
             run_stage dpo_train      python training/dpo_train.py --sft-model outputs/sft_model/final
+            run_stage merge_dpo      python training/merge_lora.py \
+                                         --adapter outputs/dpo_model/final
             run_stage eval_dpo       python evaluation/evaluate.py \
-                                         --model outputs/dpo_model/final --backend vllm \
+                                         --model outputs/merged_dpo_model --backend vllm \
                                          --tag dpo --limit 40
             ;;
         grpo)
-            run_stage grpo_train     bash scripts/train_grpo_verl.sh outputs/dpo_model/final
+            # review-R7: verl 的 model.path 同样需要完整权重（merge_dpo 已在上一步完成）
+            run_stage grpo_train     bash scripts/train_grpo_verl.sh outputs/merged_dpo_model
             ;;
         eval)
             run_stage eval_grpo      python evaluation/evaluate.py \

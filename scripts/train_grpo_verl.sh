@@ -3,12 +3,17 @@
 # train_grpo_verl.sh —— GRPO 正式训练（verl 主方案，§4.4）
 # =============================================================================
 # 用法:
-#   bash scripts/train_grpo_verl.sh [DPO_MODEL_DIR]
-#   缺省 DPO_MODEL_DIR=outputs/dpo_model/final
+#   bash scripts/train_grpo_verl.sh [MERGED_DPO_MODEL_DIR]
+#   缺省=outputs/merged_dpo_model （⚠️ 必须是 merge_lora.py 合并后的完整权重，
+#        verl 的 model.path 不认裸 PEFT adapter 目录）
 #
-# 本脚本是「一行一注释」的活文档：每个 verl 覆盖项都写明它控制什么、
-# 出问题时往哪调（对应计划文档 §8 风险表）。
-# 训练日志 tee 到 logs/，tensorboard 曲线在 outputs/grpo_model/tensorboard/。
+# ⚠️ 版本契约（review-R8）：本脚本 flag 按 **verl v0.7.1** 的
+#    verl/trainer/config/ppo_trainer.yaml 核对（setup_server.sh 已钉住该 tag）。
+#    verl 迭代很快（HEAD 正在重构 v1 结构），换版本前先 diff 一下：
+#      - rollout.mode 合法值是 sync/async（没有 colocate，那是旧版概念）
+#      - custom_reward_function 在 reward. 之下（旧版在顶层）
+#
+# 本脚本是「一行一注释」的活文档：每个覆盖项写明它控制什么、出问题时往哪调。
 # =============================================================================
 set -euo pipefail
 cd "$(dirname "$0")/.."                       # 永远从仓库根出发
@@ -43,27 +48,26 @@ python -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.use_kl_loss=True \
     actor_rollout_ref.actor.kl_loss_coef=0.01 \
     actor_rollout_ref.actor.kl_loss_type=low_var_kl \
-    actor_rollout_ref.actor.fsdp_config.param_offload=False \
     \
     actor_rollout_ref.rollout.name=vllm \
-    actor_rollout_ref.rollout.mode=colocate \
+    actor_rollout_ref.rollout.mode=sync \
     actor_rollout_ref.rollout.temperature=0.7 \
     actor_rollout_ref.rollout.top_p=0.85 \
     actor_rollout_ref.rollout.n=8 \
     actor_rollout_ref.rollout.gpu_memory_utilization=0.5 \
     \
-    custom_reward_function.path=reward/grpo_reward.py \
-    custom_reward_function.name=verl_compute_score \
+    reward.custom_reward_function.path=reward/grpo_reward.py \
+    reward.custom_reward_function.name=verl_compute_score \
     \
     trainer.total_epochs=1 \
     trainer.project_name=or-post-training \
     trainer.experiment_name=grpo_v1 \
-    trainer.logger='["console","wandb"]' \
+    trainer.logger='["console","tensorboard"]' \
     trainer.nnodes=1 \
     trainer.n_gpus_per_node=1 \
+    trainer.save_freq=25 \
     trainer.default_local_dir=outputs/grpo_model \
     2>&1 | tee "$LOG"
 
 echo "✅ GRPO 完成。检查点在 outputs/grpo_model/，日志在 $LOG"
 echo "   OOM 应急(§8): rollout.n 8→4, data.max_response_length 4096→2048, gpu_memory_utilization 0.5→0.4"
-echo "下一步: python evaluation/evaluate.py --model outputs/grpo_model --tag grpo"

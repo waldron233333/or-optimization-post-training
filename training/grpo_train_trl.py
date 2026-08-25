@@ -73,11 +73,22 @@ def main() -> None:
     def trl_reward(prompts, completions, instance=None, validator_code=None,
                    optimal_value=None, **kwargs):
         """TRL 约定：返回 list[float]，长度=len(completions)。
-        额外列(instance等)按同名参数注入 —— 这就是上面 Dataset 里塞列的原因。"""
+        额外列(instance等)按同名参数注入 —— 这就是上面 Dataset 里塞列的原因。
+
+        🟡 review-R5：对话式数据集下 completion 可能是纯文本，也可能是
+        消息列表([{"role","content"},...])——随 TRL 版本漂移。统一归一化成文本，
+        compute_reward 才能稳定提取代码块。"""
+        def as_text(c):
+            if isinstance(c, str):
+                return c
+            if isinstance(c, list):
+                return "".join(m.get("content", "") for m in c if isinstance(m, dict))
+            return str(c)
+
         rewards = []
         for traj, inst, vc, ov in zip(completions, instance, validator_code, optimal_value):
             rewards.append(compute_reward(
-                traj,
+                as_text(traj),
                 instance=json.loads(inst) if isinstance(inst, str) else inst,
                 validator_code=vc,
                 optimal_value=ov,
@@ -92,13 +103,16 @@ def main() -> None:
     targs = GRPOConfig(
         output_dir=str(args.output_dir),
         max_steps=args.max_steps or (2 if args.smoke_test else gcfg.total_steps),
-        per_device_train_batch_size=1,
+        # 🔴 review-R4：TRL 要求 batch×grad_accum 能被 num_generations 整除。
+        # 冒烟 num_generations=2 ⇒ batch 必须是 2（1 会启动即报错）。
+        per_device_train_batch_size=2 if args.smoke_test else 1,
         gradient_accumulation_steps=1 if args.smoke_test else gcfg.grad_accum,
         learning_rate=gcfg.learning_rate,
         num_generations=2 if args.smoke_test else gcfg.num_generations,
         temperature=gcfg.temperature,
         top_p=gcfg.top_p,
-        max_prompt_length=512 if args.smoke_test else cfg.DEFAULT_MODEL.max_length_grpo_prompt,
+        # 🔴 review-R11：TRL 1.x 的 GRPOConfig 没有 max_prompt_length
+        #（prompt 截断交给数据侧/分词器），只保留 completion 长度控制。
         max_completion_length=256 if args.smoke_test else cfg.DEFAULT_MODEL.max_length_grpo_completion,
         beta=gcfg.kl_coef,
         logging_steps=1 if args.smoke_test else 10,

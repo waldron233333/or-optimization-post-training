@@ -24,10 +24,12 @@ echo "=== [2/5] vLLM(先于verl) + transformers 栈 ==="
 pip install "vllm>=0.8.0" "transformers>=4.48.0" "peft>=0.14.0" "trl>=0.15.0"
 pip install accelerate datasets pandas pyarrow tensorboard
 
-echo "=== [3/5] verl（从源码）==="
+echo "=== [3/5] verl（钉住 v0.7.1 稳定版，review-R8）==="
+# verl HEAD 正在重构 v1 结构，CLI flag 会漂移；train_grpo_verl.sh 的参数
+# 是按 v0.7.1 的 ppo_trainer.yaml 核对的 —— 换版本必须同步核对脚本。
 if [ ! -d third_party/verl ]; then
     mkdir -p third_party
-    git clone https://github.com/volcengine/verl.git third_party/verl
+    git clone --depth 1 --branch v0.7.1 https://github.com/volcengine/verl.git third_party/verl
 fi
 pip install -e third_party/verl
 
