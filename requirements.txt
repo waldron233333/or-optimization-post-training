@@ -1,0 +1,47 @@
+# ============================================================
+# 项目一：基于 DPO+GRPO 的运筹优化模型后训练
+# 依赖清单 —— 与项目计划文档 §6.4 软件环境严格对齐
+#
+# 【服务器安装顺序】(A800 / Ubuntu 22.04 / CUDA 12.4)
+#   1) pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+#   2) pip install -r requirements.txt          # 其余全部依赖
+#   3) pip install vllm>=0.8.0                  # vLLM 单独装，依赖解析更稳
+#   4) verl 按需安装（仅 grpo_train_verl.py 需要，TRL 版无需）：
+#      git clone https://github.com/volcengine/verl.git && cd verl && pip install -e .
+#
+# 【模型下载】(国内用 ModelScope 更快)
+#   pip install modelscope
+#   modelscope download --model qwen/Qwen3-4B-Instruct
+# ============================================================
+
+# --- 核心训练栈 ---
+transformers>=4.48.0
+peft>=0.14.0
+trl>=0.15.0
+datasets>=2.19.0
+accelerate>=0.34.0
+deepspeed>=0.15.0          # ZeRO-2（简历技术栈）
+tensorboard>=2.17.0        # 训练曲线监控（Day4 双轨监控用）
+
+# --- 运筹求解 ---
+ortools>=9.12              # 外部验证器 + 参考求解器（CPU 密集，无需 GPU）
+
+# --- 数据与工具 ---
+numpy>=1.26
+pandas>=2.2
+pyarrow>=16.0              # prepare_grpo_parquet.py 的 parquet 输出（verl 数据管线格式）
+pyyaml>=6.0
+tqdm>=4.66
+huggingface_hub>=0.24     # HF 数据集下载（OptiBench 等）
+modelscope>=1.20          # 国内下载 Qwen3-4B-Instruct 用（可选，见 download_models.sh）
+
+# --- 可视化（Day5-6 图表输出到 figures/）---
+matplotlib>=3.8
+
+# --- 测试（Day1 检查点：验证器 >=8/10 题通过）---
+pytest>=8.0
+
+# --- 注意 ---
+# torch 不写进本文件：macOS 本地开发与服务器 CUDA 版本不同，
+# 服务器上务必按文件头部命令安装 cu124 版本。
+# vllm 仅 Linux 可用，故也放在文件头单独安装。

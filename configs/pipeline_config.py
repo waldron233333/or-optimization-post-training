@@ -1,0 +1,175 @@
+# -*- coding: utf-8 -*-
+"""
+pipeline_config.py —— 全项目唯一的配置源（Single Source of Truth）
+==================================================================
+
+为什么不用 yaml/json 做配置，而是用 Python 模块？
+    1) 训练脚本、数据脚本、评估脚本都要读同一份超参，Python import 天然带类型检查；
+    2) 注释可以和参数写在一起（学习材料的核心诉求）；
+    3) verl 侧需要的是 hydra yaml，我们在 grpo 配置生成时从这里导出，
+       保证「改一处、全 pipeline 生效」。
+
+所有数值均可在不改动代码的情况下覆盖：命令行 argparse 的默认值全部引用本模块。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+# ---------------------------------------------------------------------------
+# 路径约定：一切相对仓库根目录，避免 "在哪个目录下运行" 引发的经典事故
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+DATA_DIR = REPO_ROOT / "data"
+RAW_DIR = DATA_DIR / "raw"                 # 原始数据集（gitignore）
+PROCESSED_DIR = DATA_DIR / "processed"     # 处理后的 jsonl（入库）
+OUTPUT_DIR = REPO_ROOT / "outputs"
+LOG_DIR = REPO_ROOT / "logs"
+FIGURE_DIR = REPO_ROOT / "figures"
+
+# 服务器上的模型缓存目录（A800 那台机器的数据盘）。
+# 本地开发时不会用到这个路径，只有 scripts/download_models.sh 会写它。
+SERVER_MODEL_DIR = "/mnt/agents/models/Qwen3-4B-Instruct"
+
+
+@dataclass
+class DataConfig:
+    """数据层配置。对应计划文档 §2.1 的四类数据来源。"""
+
+    # ---- 自研运筹题（结合论文方向的领域验证集）----
+    # 4 个领域 × 每 domain 若干题；难度按 easy:medium:hard ≈ 1:2:1 分布。
+    # 总量默认 20 题（文档 §2.1 的数字），扩到 100 也只需改这里。
+    self_built_per_domain: int = 5
+    self_built_seed: int = 42          # 固定种子：保证每次生成的题目一致（可复现！）
+
+    # ---- OptiBench（LP/MILP，训练+测试用外部数据）----
+    # 文档 §2.1 说取 LP 子集 816 题；HF 上完整数据更大，先解析出 LP 类型再截断。
+    optibench_lp_max: int = 816
+    optibench_test_max: int = 200      # 测试集留 200 题，评估一次 <30min
+
+    # ---- ReSocratic-29k（SFT 冷启动的逐步推理轨迹）----
+    # 💡 D0-4 决策：7 天时间线下先用小子集跑通，进度允许再放大。
+    sft_resocratic_sample: int = 2000
+    sft_self_built_include: bool = True    # 自研 20 题一定进 SFT（领域验证核心）
+
+    # ---- SearchBench（约束修改过的测试集，防背答案）----
+    searchbench_max: int = 300
+
+    train_ratio: float = 0.8           # 自研题 train/test 划分（按 domain 分层）
+    split_seed: int = 42
+
+
+@dataclass
+class ModelConfig:
+    """基座与 LoRA 配置。数值对应计划文档 §3.2 训练配置表。"""
+
+    model_name_or_path: str = SERVER_MODEL_DIR   # 服务器本地路径（离线可跑）
+    hf_fallback: str = "Qwen/Qwen3-4B-Instruct"  # modelscope/HF 在线名
+
+    # LoRA 三件套：r=64/alpha=128 是常见配比(alpha=2r)；只挂 attention 层是
+    # 「显存紧张时的保守选择」，MLP 层效果可能更好但显存 +30% 左右。
+    lora_r: int = 64
+    lora_alpha: int = 128
+    lora_dropout: float = 0.05
+    lora_target_modules: tuple = ("q_proj", "k_proj", "v_proj", "o_proj")
+
+    max_length_sft: int = 4096
+    max_length_grpo_prompt: int = 2048
+    max_length_grpo_completion: int = 4096
+
+
+@dataclass
+class SFTConfig:
+    """SFT 超参（§3.2 表 SFT 列）。"""
+    output_dir: Path = OUTPUT_DIR / "sft_model"
+    num_epochs: int = 3
+    per_device_batch_size: int = 4
+    grad_accum: int = 4                # 有效 batch = 4*4 = 16
+    learning_rate: float = 2e-4        # LoRA 可以用比全参大一个量级的 lr
+    lr_scheduler: str = "cosine"
+    warmup_steps: int = 100
+    logging_steps: int = 10
+    save_steps: int = 100
+    bf16: bool = True                  # A800 支持 bf16，比 fp16 数值更稳
+
+
+@dataclass
+class DPOConfig:
+    """DPO 超参（§3.2 表 DPO 列）。"""
+    output_dir: Path = OUTPUT_DIR / "dpo_model"
+    num_epochs: int = 2
+    per_device_batch_size: int = 2
+    grad_accum: int = 4                # 有效 batch = 8
+    learning_rate: float = 5e-5
+    beta: float = 0.1                  # KL 散度系数：越大越保守(越贴 reference)
+    max_length: int = 4096
+    max_prompt_length: int = 2048
+    num_pairs: int = 200               # Day 2 时间线：先建 200 对偏好对
+
+
+@dataclass
+class GRPOConfig:
+    """GRPO 超参（§3.2 表 GRPO 列 + §4.4）。"""
+    output_dir: Path = OUTPUT_DIR / "grpo_model"
+    total_steps: int = 200             # 文档说 100-200 步；OOM 时降 num_generations
+    per_device_batch_size: int = 1
+    grad_accum: int = 8                # 有效 batch = 8 prompts/步
+    learning_rate: float = 1e-5
+    kl_coef: float = 0.01
+    num_generations: int = 8           # 每个 prompt 采 8 个回答做组内对比(GRPO 核心)
+    temperature: float = 0.7
+    top_p: float = 0.85
+    # OOM 应急预案(§8)：num_generations 8→4，completion 4096→2048
+    fallback_num_generations: int = 4
+    fallback_completion_len: int = 2048
+
+
+@dataclass
+class RewardConfig:
+    """
+    四维奖励权重（§4.4 reward 函数）。
+    ⚠️ 权重设计是 GRPO 成败关键：gap 权重最大因为「逼近最优」是主目标，
+    约束满足是硬门槛但二值化后方差小，所以 0.3。
+    训练中若发现 reward 不收敛（§8 风险表），第一件事就是回来调这里。
+    """
+    w_gap: float = 0.5
+    w_constraints: float = 0.3
+    w_efficiency: float = 0.1
+    w_reflection: float = 0.1
+    error_penalty: float = -1.0        # 代码跑不起来直接 -1，快速淘汰坏样本
+    gap_target: float = 0.01           # gap<1% 视为命中最优（§5.1 指标口径）
+    gap_scale: float = 0.10            # gap=10% 时 gap 分恰好为 0
+
+
+@dataclass
+class SandboxConfig:
+    """沙箱执行限制（verifier/sandbox.py）。
+
+    为什么这么严？GRPO 一步要执行 num_generations × batch 次模型代码，
+    一个死循环/内存爆炸就能卡死整个训练循环 —— 这是 §8 风险表里
+    「OR-Tools求解太慢」的前置防线。
+    """
+    timeout_seconds: float = 20.0      # 单次执行上限（OR 小题足够了）
+    mem_limit_mb: int = 1024           # RLIMIT_AS 1GB
+    cpu_seconds: int = 25              # RLIMIT_CPU 比 timeout 略宽
+    max_output_bytes: int = 64 * 1024  # stdout/stderr 截断，防止刷爆日志
+    solver_time_limit_s: float = 10.0  # 注入给模型代码的建议求解时限
+
+
+DEFAULT_DATA = DataConfig()
+DEFAULT_MODEL = ModelConfig()
+DEFAULT_SFT = SFTConfig()
+DEFAULT_DPO = DPOConfig()
+DEFAULT_GRPO = GRPOConfig()
+DEFAULT_REWARD = RewardConfig()
+DEFAULT_SANDBOX = SandboxConfig()
+
+
+def ensure_dirs() -> None:
+    """启动时调用：把所有输出目录建好（幂等）。"""
+    for d in (RAW_DIR, PROCESSED_DIR, OUTPUT_DIR, LOG_DIR, FIGURE_DIR):
+        d.mkdir(parents=True, exist_ok=True)

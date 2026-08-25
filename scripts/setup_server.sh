@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# =============================================================================
+# setup_server.sh —— A800 训练服务器一键环境搭建（§6.4 软件环境）
+# =============================================================================
+# 前置假设：Ubuntu 22.04 + NVIDIA 驱动已装 + CUDA 12.4 运行时可用
+# 验证: nvidia-smi 应显示驱动 550+ / CUDA 12.4
+#
+# 安装策略(踩坑预防)：
+#   1) torch 用官方 cu124 索引装，避免 pip 默认源装成 CPU 版 —— 新服务器第一大坑
+#   2) vllm 必须在 verl 之前装：verl 会复用已装的 vllm，版本冲突概率大幅下降
+#   3) flash-attn 可选且放最后单独装(编译耗时长，失败不阻断主流程)
+#   4) 全程固定版本号 = 复现性的底线
+# =============================================================================
+set -euo pipefail
+
+echo "=== [0/5] 环境自检 ==="
+nvidia-smi || { echo "❌ GPU 不可见"; exit 1; }
+python3 --version   # 需要 3.10 (§6.4)；若为系统 3.12 需先 conda create -n orpt python=3.10
+
+echo "=== [1/5] PyTorch 2.6.0 + cu124 ==="
+pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+
+echo "=== [2/5] vLLM(先于verl) + transformers 栈 ==="
+pip install "vllm>=0.8.0" "transformers>=4.48.0" "peft>=0.14.0" "trl>=0.15.0"
+pip install accelerate datasets pandas pyarrow tensorboard
+
+echo "=== [3/5] verl（从源码）==="
+if [ ! -d third_party/verl ]; then
+    mkdir -p third_party
+    git clone https://github.com/volcengine/verl.git third_party/verl
+fi
+pip install -e third_party/verl
+
+echo "=== [4/5] OR-Tools 与项目依赖 ==="
+pip install -r requirements.txt
+
+echo "=== [5/5] 可选: flash-attn（失败可跳过）==="
+pip install flash-attn --no-build-isolation || \
+    echo "⚠️ flash-attn 安装失败——不影响训练，verl/vllm 自带 sdpa 注意力"
+
+echo ""
+echo "✅ 环境就绪。验证清单:"
+echo "   python -c 'import torch;print(torch.cuda.is_available(), torch.__version__)'"
+echo "   python -c 'import verl; print(verl.__file__)'"
+echo "   python -c 'from ortools.linear_solver import pywraplp; print(pywraplp)'"
+echo "下一步: bash scripts/download_models.sh && python data/generate_self_built.py"
