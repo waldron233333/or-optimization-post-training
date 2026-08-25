@@ -134,7 +134,8 @@ def main() -> None:
     args = ap.parse_args()
 
     cfg.ensure_dirs()
-    problems = load_problems(cfg.PROCESSED_DIR / "self_built_all.jsonl")
+    # ⚠️ 同 D0-26：只用 train 划分造偏好对，test 题绝不进任何训练阶段
+    problems = load_problems(cfg.PROCESSED_DIR / "self_built_train.jsonl")
     dc, quota = cfg.DEFAULT_DPO, args.max_pairs_per_type
 
     pairs = []

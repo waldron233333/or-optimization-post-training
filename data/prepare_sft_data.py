@@ -229,8 +229,10 @@ def main() -> None:
     dc = cfg.DEFAULT_DATA
 
     # ---- 自研题（领域验证的核心，永远纳入）----
-    problems = load_problems(cfg.PROCESSED_DIR / "self_built_all.jsonl")
-    print(f"▶ 合成自研题轨迹：{len(problems)} 题")
+    # ⚠️ 只能用 train 划分！最初误读 all.jsonl 导致 4 道 test 题的轨迹泄漏进
+    # 训练集 —— 消融指标会虚高（D0-26）。数据卫生问题在写代码时就要堵死。
+    problems = load_problems(cfg.PROCESSED_DIR / "self_built_train.jsonl")
+    print(f"▶ 合成自研题轨迹：{len(problems)} 题（train 划分，不含 test）")
     samples = []
     for p in problems:
         try:
