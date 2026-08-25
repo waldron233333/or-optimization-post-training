@@ -44,12 +44,15 @@ MODEL_DIR=/mnt/agents/models/Qwen3-4B-Instruct bash scripts/download_models.sh
 # 预期: tokenizer 校验脚本打印 token 数且无报错
 
 python scripts/download_datasets.py --all
-# 首次运行观察它搜到的 repo id 是否合理(打印候选列表)，不合理用 --repo-id 显式指定
-export HF_ENDPOINT=https://hf-mirror.com     # HF 直连慢/超时再加
+# 官方源已核实: GitHub yangzhch6/ReSocratic（论文 arXiv:2407.09887）
+#   - OptiBench.json 605题（普通文件，秒下）
+#   - resocratic-29k.json ~138MB（LFS，走 media 直链，支持断点续传 -C -）
+# ⚠️ SearchBench 未定位到官方源（HF 上同名数据集均非 OR 领域），
+#    未见题评测由 optibench_holdout(200题) + 自研 test 承担 —— 详见 DEVLOG D0-23/24
 
 python data/generate_self_built.py           # 本地已验证过，服务器上是复跑确认
 pytest tests/ -q                             # 预期: 全绿
-python data/prepare_sft_data.py              # 会并入下载的外部数据
+python data/prepare_sft_data.py              # 并入 ReSocratic 抽样(默认2000条)
 python data/build_dpo_pairs.py
 python training/prepare_grpo_parquet.py
 ```

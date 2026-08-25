@@ -46,10 +46,12 @@ class DataConfig:
     self_built_per_domain: int = 5
     self_built_seed: int = 42          # 固定种子：保证每次生成的题目一致（可复现！）
 
-    # ---- OptiBench（LP/MILP，训练+测试用外部数据）----
-    # 文档 §2.1 说取 LP 子集 816 题；HF 上完整数据更大，先解析出 LP 类型再截断。
-    optibench_lp_max: int = 816
-    optibench_test_max: int = 200      # 测试集留 200 题，评估一次 <30min
+    # ---- OptiBench（LP/MILP，官方实测 605 题，非文档写的 816；来源见 D0-23）----
+    # ⚠️ 实查发现它只带「最终答案」不带推理过程，直接混入 SFT 会教坏输出格式
+    # （与我们的三轮迭代格式冲突），默认不进 SFT，只做 held-out 评测池。
+    # 计划文档写的是"训练+测试"，这是对文档的一处有依据的偏离（DEVLOG D0-24）。
+    optibench_into_sft: bool = False
+    optibench_test_max: int = 200      # 按 type 分层留出的 held-out 题数
 
     # ---- ReSocratic-29k（SFT 冷启动的逐步推理轨迹）----
     # 💡 D0-4 决策：7 天时间线下先用小子集跑通，进度允许再放大。

@@ -239,15 +239,54 @@ torch/vllm 这类大包直连官方源大概率同样卡住，**开训前先把�
 并在两处代码里注释了协议的双约定 —— 教训：**跨进程协议必须在单一地方定义**，
 后续如果再加第三种获取方式，应该把协议收敛到一个 constants 模块。
 
+### 💡 D0-23 外部数据集来源核实：计划文档的坑与实物修正
+
+用户问「数据还没下载对吗」→ 顺势把外部数据落地。过程比预想曲折：
+
+1. **网络实测**：huggingface.co 直连超时，hf-mirror.com 通（200, 0.9s）
+   → 国内环境结论再次确认：一切下载先想镜像。
+2. **HF 搜索证伪**：`optibench`/`resocratic` 在 HF 数据集搜索里**零结果**；
+   `searchbench` 的命中全是网页检索/代码检索领域，非 OR。
+   D0-14 的"运行时搜索"方案对这三个数据集失效 —— 不是搜索姿势问题，
+   是它们根本不在 HF。
+3. **GitHub 定位**：`gh api search/repositories?q=ReSocratic` 一发命中
+   **yangzhch6/ReSocratic**（★35）—— OptiBench 与 ReSocratic 同仓发布
+   （论文 arXiv:2407.09887 "OptiBench Meets ReSocratic"）。
+4. **实物 vs 文档的差异**（都要以实物为准）：
+   - OptiBench 实测 **605 题**（linear-notable 342 / nonlinear-notable 133 /
+     linear-table 80 / nonlinear-table 50），不是文档写的 816；
+   - 答案在 `results` 字段，是字符串化字典 `"{'最大利润': '3600.0'}"`，
+     只有最终值**没有推理过程**；
+   - resocratic-29k.json 是 Git LFS 文件 ~138MB，仓库本体才 2.7MB。
+5. **下载通道实测**：raw.githubusercontent.com 超时；gh api 稳定（小文件秒下）；
+   media.githubusercontent.com 可达但慢（~15KB/s，138MB 需数小时，挂后台 +
+   curl -C - 断点续传）。download_datasets.py 已按此重写。
+
+### 💡 D0-24 数据卫生决策：OptiBench 不进 SFT（对计划文档的又一处偏离）
+
+计划文档 §2.1 写 OptiBench 用途是「训练+测试」。实查其数据形态后决定：
+
+- **留出 200 题（按 type 分层）作 held-out 评测池**
+  （`data/processed/optibench_holdout.jsonl`），永不参与训练 ——
+  「用公开基准训练再用它自测」是简历项目最容易被戳穿的硬伤；
+- 剩余 ~405 题**默认不进 SFT**（`configs.optibench_into_sft=False`）：
+  它只有 Q→最终答案，没有推理链。混进 SFT 会教模型跳过
+  「建模→代码→验证」直接吐数字，与我们三轮迭代格式正面冲突
+  （SFT 数据分布互相打架是冷启动失败的常见暗因）。
+- SFT 主粮仍是 ReSocratic 抽样（逐步推理，与轨迹格式同构）+ 自研 20 题。
+- SearchBench 未定位到官方源 → 其"防背答案测试集"职责由
+  optibench_holdout + 自研 test 承担；面试被问就说清这个替代方案与理由。
+
 ### 📋 遗留事项（按优先级）
 
 | # | 事项 | 触发时机 |
 |:--|:--|:--|
 | 1 | R1/R2 轨迹代码 stub 升级为可独立运行脚本 | 服务器实跑后若 SFT 格式合规率低 |
 | 2 | verl 多轮 agent-loop（执行反馈进上下文）| GRPO 单轮版收敛后的增强实验 |
-| 3 | 数据集 repo id 回填 SEARCH_TERMS 注释 | download_datasets.py 首次成功运行 |
-| 4 | 反思质量分升级 LLM-as-judge | 人工抽检发现启发式分与人工分背离 |
-| 5 | SFT 规模参数依据实跑时长回填 | Day 2 SFT 完成 |
+| 3 | SearchBench 官方源定位（或确认其不存在，文档笔误）| 有网络深挖论文引用时 |
+| 4 | optibench_holdout 接入 evaluate.py（外部题无 validator，需降级评估模式）| 需要更大规模未见题评测时 |
+| 5 | 反思质量分升级 LLM-as-judge | 人工抽检发现启发式分与人工分背离 |
+| 6 | SFT 规模参数依据实跑时长回填 | Day 2 SFT 完成 |
 
 ---
 

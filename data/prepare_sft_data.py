@@ -124,29 +124,57 @@ def make_sample(p: Problem) -> dict:
 # ---------------------------------------------------------------------------
 
 def _load_external(path_glob: str, source_name: str, limit: int, rng: random.Random):
-    """容错式外部数据加载：解析失败跳过并计数，绝不因脏样本中断整个 pipeline。"""
-    samples, failed = [], 0
+    """容错式外部数据加载：解析失败跳过并计数，绝不因脏样本中断整个 pipeline。
+
+    防污染切分（D0-24）：OptiBench 是公开评测基准 —— 若既当训练数据又当测试数据，
+    指标就是自欺欺人。这里按 type 分层留出 optibench_test_max 题写入
+    processed/optibench_holdout.jsonl（永不进训练），其余按配置决定是否入 SFT 池。
+    """
     files = sorted(Path(cfg.RAW_DIR).glob(path_glob))
     if not files:
         print(f"  ⏭️ [{source_name}] 未找到原始数据({path_glob})，跳过 —— "
-              f"服务器上执行 scripts/download_*.sh 后重跑本脚本即会并入")
-        return samples
+              f"服务器上执行 scripts/download_datasets.py 后重跑本脚本即会并入")
+        return []
 
+    records: list[dict] = []
+    failed = 0
     for fp in files:
+        if fp.name.endswith(".json"):          # 原始 JSON 数组文件（未转换的）
+            continue                            # 只消费转换好的 .jsonl，避免双读
         with open(fp, encoding="utf-8") as f:
             for line in f:
-                if len(samples) >= limit:
-                    break
                 try:
-                    rec = json.loads(line)
+                    records.append(json.loads(line))
                 except json.JSONDecodeError:
                     failed += 1
-                    continue
-                sample = _adapt_record(rec, source_name)
-                if sample is None:
-                    failed += 1
-                else:
-                    samples.append(sample)
+
+    # ---- OptiBench 专属：分层留出 held-out 测试集 ----
+    if source_name == "optibench":
+        by_type: dict[str, list[dict]] = {}
+        for rec in records:
+            by_type.setdefault(rec.get("type", "unknown"), []).append(rec)
+        holdout, keep = [], []
+        n_test = cfg.DEFAULT_DATA.optibench_test_max
+        total = sum(len(v) for v in by_type.values())
+        for t, items in sorted(by_type.items()):
+            k = round(len(items) * n_test / total)     # 按 type 占比分配留出名额
+            rng.shuffle(items)
+            holdout.extend(items[:k])
+            keep.extend(items[k:])
+        out = cfg.PROCESSED_DIR / "optibench_holdout.jsonl"
+        with open(out, "w", encoding="utf-8") as f:
+            for rec in holdout:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        print(f"  🔒 [optibench] 留出 {len(holdout)} 题 held-out 测试池 → {out}")
+        records = keep if cfg.DEFAULT_DATA.optibench_into_sft else []
+
+    samples = []
+    for rec in records[:limit]:
+        sample = _adapt_record(rec, source_name)
+        if sample is None:
+            failed += 1
+        else:
+            samples.append(sample)
     print(f"  ✅ [{source_name}] 收纳 {len(samples)} 条（解析失败跳过 {failed} 条）")
     return samples
 
@@ -155,20 +183,23 @@ def _adapt_record(rec: dict, source_name: str) -> dict | None:
     """
     外部记录 → 统一 SFT 格式的最小适配。
 
-    ReSocratic/OptiBench 字段随版本漂移，这里只做「尽力提取」：
-    必须能找到题目文本与解答文本，否则返回 None（计入失败数，写日志可查）。
+    字段名以「实测为准」并随版本漂移，这里只做尽力提取（D0-23 实查：
+    OptiBench 的答案在 results 字段，形如 "{'最大利润': '3600.0'}" 的字符串化字典）。
+    必须同时找到题目文本与解答文本，否则返回 None 计入失败数。
     """
     problem_text = rec.get("question") or rec.get("problem") or rec.get("input")
-    answer_text = rec.get("solution") or rec.get("answer") or rec.get("output")
+    answer_text = (rec.get("solution") or rec.get("answer")
+                   or rec.get("output") or rec.get("results"))
     if not problem_text or not answer_text:
         return None
+    uid = rec.get("id") or rec.get("index") or len(problem_text)
     return {
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": f"解决以下运筹优化问题：\n{problem_text}"},
             {"role": "assistant", "content": str(answer_text)},
         ],
-        "problem_id": f"{source_name}_{rec.get('id', 'NA')}",
+        "problem_id": f"{source_name}_{uid}",
         "source": source_name,
         "num_rounds": 0,
         "mask_spans_hint": False,       # 外部数据没有我们的 execution_result 协议
@@ -199,8 +230,9 @@ def main() -> None:
     if args.only != "self_built":
         samples += _load_external("resocratic/*.jsonl", "resocratic",
                                   dc.sft_resocratic_sample, rng)
-        samples += _load_external("optibench/*.jsonl", "optibench",
-                                  dc.optibench_lp_max, rng)
+        # OptiBench 无需限额：留出 held-out 后剩余部分默认为空(into_sft=False)，
+        # 打开配置开关时也只多了 ~400 条，全量纳入即可
+        samples += _load_external("optibench/*.jsonl", "optibench", 10**9, rng)
 
     rng.shuffle(samples)                                          # 打混来源，防分布偏斜
     out = cfg.PROCESSED_DIR / "sft_train.jsonl"
