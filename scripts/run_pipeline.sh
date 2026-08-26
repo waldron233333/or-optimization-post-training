@@ -63,6 +63,18 @@ for ((i = START_IDX; i < ${#STAGES[@]}; i++)); do
             run_stage grpo_train     bash scripts/train_grpo_verl.sh outputs/merged_dpo_model
             ;;
         eval)
+            # ⚠️ review-fix 前置检查：verl 的 default_local_dir 下是
+            #    global_step_*/actor/ 布局（可能含 FSDP 分片），顶层未必有
+            #    config.json —— vLLM 的 LLM(model=...) 会直接加载失败。
+            #    先验一下布局，缺就给出可执行的下一步，而不是深夜报错。
+            if [ ! -f outputs/grpo_model/config.json ]; then
+                echo "❌ outputs/grpo_model 顶层缺 config.json —— verl checkpoint"
+                echo "   的实际布局是 global_step_*/actor/（可能为 FSDP 分片格式）。"
+                echo "   处置：① 确认 trainer.save_freq 已产出 checkpoint；"
+                echo "         ② 若是分片格式，用 verl 的模型合并工具导出完整权重到"
+                echo "            outputs/grpo_model（或改传导出目录）后重跑 STAGE=eval。"
+                exit 1
+            fi
             run_stage eval_grpo      python evaluation/evaluate.py \
                                          --model outputs/grpo_model --backend vllm --tag grpo
             run_stage ablation       bash scripts/run_ablation.sh

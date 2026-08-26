@@ -8,7 +8,7 @@ evaluate.py —— 六指标评估器（§5.1）+ 消融数据源
     约束满足率     constraint_rate validator 零违规占比            目标 >90%
     平均迭代轮次   avg_rounds      轨迹中「第N轮」最大值均值         目标 <3.0
     平均推理时间   avg_latency     单题生成+校验耗时                 目标 <30s
-    格式合规率     format_rate     能提取出代码且解析出 objective    目标 >95%
+    格式合规率     format_rate     能从轨迹提取出代码块(执行成败另计) 目标 >95%
     反思质量分     reflection      启发式分(人工抽检另行组织)        目标 >3.5/5
 
 三种生成后端：
@@ -74,9 +74,35 @@ def make_hf_generator(model_path: str | None):
     from peft import PeftModel
     from transformers import AutoModelForCausalLM
 
-    base = AutoModelForCausalLM.from_pretrained(
-        cfg.DEFAULT_MODEL.model_name_or_path, torch_dtype=torch.bfloat16, device_map="auto")
-    model = PeftModel.from_pretrained(base, model_path) if model_path else base
+    # 🔧 review-fix：原实现无条件 PeftModel.from_pretrained(model_path)，与
+    #    --model 帮助文本「传合并后完整模型目录」自相矛盾——裸 from_pretrained
+    #    加载不了完整模型目录以外的 adapter，而传 merged 目录又因缺
+    #    adapter_config.json 直接崩。与 P2 的 HFEngine 对齐：检测到
+    #    adapter_config.json 才挂增量，否则按完整权重加载。
+    base_path = cfg.DEFAULT_MODEL.model_name_or_path
+    # 🔧 review-fix(第二轮)：dtype/device_map 按 CUDA 可用性选择（P2 HFEngine 同款）。
+    #    原来无条件 bf16+device_map="auto"，本机 CPU-only torch 下 auto 分发
+    #    会原生崩溃(SIGABRT)；服务器(CUDA)行为不变。
+    load_kwargs = {"torch_dtype": torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+                   "device_map": "auto" if torch.cuda.is_available() else "cpu",
+                   "trust_remote_code": True}
+    adapter_cfg = Path(model_path) / "adapter_config.json" if model_path else None
+    if adapter_cfg and adapter_cfg.exists():
+        meta = json.loads(adapter_cfg.read_text(encoding="utf-8"))
+        base_path = meta.get("base_model_name_or_path") or base_path
+        # 路径型基座必须存在，否则 transformers 会把它当 HF repo id 抛出
+        # 难懂的 HFValidationError（review-fix 第二轮）。hub id 不受影响。
+        if (base_path.startswith("/") or base_path.startswith("./")) \
+                and not Path(base_path).exists():
+            raise FileNotFoundError(
+                f"adapter 记录的基座不存在: {base_path} —— "
+                "服务器上确认已执行 download_models.sh；或先用 training/merge_lora.py "
+                "合并后把合并目录传给 --model")
+        print(f"▶ 检测到 PEFT adapter，基座={base_path}")
+        base = AutoModelForCausalLM.from_pretrained(base_path, **load_kwargs)
+        model = PeftModel.from_pretrained(base, model_path)
+    else:
+        model = AutoModelForCausalLM.from_pretrained(model_path or base_path, **load_kwargs)
     model.eval()
     try:
         from training.common import load_tokenizer
@@ -170,8 +196,9 @@ def aggregate(records: list[dict]) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=None,
-                    help="vllm/hf 后端必须传**合并后**的完整模型目录"
-                         "(adapter 请先用 training/merge_lora.py 合并)；dummy 后端忽略")
+                    help="vllm 后端必须传**合并后**的完整模型目录"
+                         "(adapter 请先用 training/merge_lora.py 合并)；"
+                         "hf 后端两者皆可(adapter 目录会自动回退加载基座)；dummy 后端忽略")
     ap.add_argument("--test", type=Path, default=cfg.PROCESSED_DIR / "self_built_test.jsonl")
     ap.add_argument("--backend", choices=["vllm", "hf", "dummy"], default="dummy")
     ap.add_argument("--tag", required=True, help="输出文件标识，如 sft/dpo/grpo")

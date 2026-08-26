@@ -46,7 +46,7 @@ def _render_one_shot(modeling: str, code: str) -> str:
     )
 
 
-def build_rejections(p: Problem, sft_sample: dict):
+def build_rejections(p: Problem):
     """复用 SFT 合成器里的 R1(缺陷解)/R2(次优可行解) 材料，避免两处逻辑漂移。
 
     返回 [(type_tag, rejected_text), ...]
@@ -146,7 +146,7 @@ def main() -> None:
             chosen = sft_sample["messages"][-1]["content"]
             user_msg = sft_sample["messages"][1]["content"]
 
-            for tag, rejected in build_rejections(p, sft_sample):
+            for tag, rejected in build_rejections(p):
                 if quota is not None and counts[tag] >= quota:
                     continue
                 counts[tag] += 1

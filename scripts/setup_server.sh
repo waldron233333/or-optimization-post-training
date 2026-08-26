@@ -21,8 +21,12 @@ echo "=== [1/5] PyTorch 2.6.0 + cu124 ==="
 pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
 
 echo "=== [2/5] vLLM(先于verl) + transformers 栈 ==="
-pip install "vllm>=0.8.0" "transformers>=4.48.0" "peft>=0.14.0" "trl>=0.15.0"
-pip install accelerate datasets pandas pyarrow tensorboard
+# 🔧 review-fix：原直连官方 PyPI，违背 D0-17 教训（国内直连大包必卡）；
+#    torch 的 cu124 索引无国内镜像只能直连，其余一律走清华源（P2 同款）。
+pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    "vllm>=0.8.0" "transformers>=4.48.0" "peft>=0.14.0" "trl>=0.15.0"
+pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    accelerate datasets pandas pyarrow tensorboard
 
 echo "=== [3/5] verl（钉住 v0.7.1 稳定版，review-R8）==="
 # verl HEAD 正在重构 v1 结构，CLI flag 会漂移；train_grpo_verl.sh 的参数

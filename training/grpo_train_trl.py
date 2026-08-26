@@ -28,9 +28,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from configs import pipeline_config as cfg                  # noqa: E402
+from data.prepare_sft_data import SYSTEM_PROMPT             # noqa: E402
 from data.schemas import load_problems                      # noqa: E402
 from training.common import (attach_lora, load_base_model,  # noqa: E402
                              load_tokenizer, setup_logging)
+from training.prepare_grpo_parquet import build_prompt_text  # noqa: E402
 from reward.grpo_reward import compute_reward               # noqa: E402
 
 
@@ -57,8 +59,6 @@ def main() -> None:
     # 每条数据只含 prompt；instance/validator 通过 columns 塞给 reward 函数
     rows = []
     for p in problems:
-        from training.prepare_grpo_parquet import build_prompt_text
-        from data.prepare_sft_data import SYSTEM_PROMPT
         rows.append({
             "prompt": [
                 {"role": "system", "content": SYSTEM_PROMPT},

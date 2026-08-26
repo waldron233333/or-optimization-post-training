@@ -18,13 +18,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."                       # 永远从仓库根出发
 
-DPO_MODEL="${1:-outputs/dpo_model/final}"
+DPO_MODEL="${1:-outputs/merged_dpo_model}"
 TRAIN_PARQUET="data/processed/grpo_train.parquet"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 LOG="logs/grpo_verl_${TIMESTAMP}.log"
 mkdir -p logs outputs
 
 [ -f "$TRAIN_PARQUET" ] || { echo "缺 $TRAIN_PARQUET，先跑: python training/prepare_grpo_parquet.py"; exit 1; }
+# 🔴 review-fix：原默认值是裸 adapter 目录(outputs/dpo_model/final)，与头注
+#    「必须合并后权重」自相矛盾；补存在性检查（P2 同款），错误指向下一步动作。
+[ -d "$DPO_MODEL" ] || { echo "缺合并后的 DPO 模型 $DPO_MODEL，先跑: python training/merge_lora.py --adapter outputs/dpo_model/final"; exit 1; }
 
 echo "▶ GRPO(verl) 启动: base=$DPO_MODEL  log=$LOG"
 

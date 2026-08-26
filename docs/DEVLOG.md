@@ -472,3 +472,99 @@ $ python evaluation/visualize.py         # figures/*.png + docs/case_study.md
 ```
 
 ---
+
+## 2026-08-26 · Day 1：第三方全面 review —— 消融对照、verl 入口与 hf 后端三处修复
+
+> 独立 review 轮（逐文件精读全部模块，pytest 33/33 + 27/27 双仓复跑确认基线）。
+> 本轮抓的都是「服务器实跑当天才会现形」或「图表数字失效」类型的问题。
+
+### 🔴 R12-1 消融实验的 baseline 行是假数据（图表失效级）
+
+`run_ablation.sh` 的 baseline 行硬编码 `--backend dummy`（参考解包装轨迹，
+命中率恒 ≈100%），不受 `BACKEND=vllm` 控制。后果：服务器上 SFT/DPO/GRPO
+用真模型评估，对照组却是「理想作弊者」—— ablation_metrics.png 会显示
+**未训练基座全面最优**，而这张图是要进简历的。
+修复：`BACKEND=dummy` 时保留旧行为（本地连通性验证）；正式后端下 baseline
+改用真实基座权重（`BASE_MODEL` 可覆盖，默认取 configs 的服务器路径）。
+方法论：**消融对照的唯一变量必须是训练阶段——对照组掺假比没有对照更误导。**
+
+### 🔴 R12-2 train_grpo_verl.sh 默认值与自己的头注矛盾
+
+头注写「缺省=outputs/merged_dpo_model（必须合并后权重）」，代码却是
+`${1:-outputs/dpo_model/final}` —— 正是注释警告 verl 不认的裸 adapter 目录，
+且没有存在性检查。run_pipeline.sh 显式传参掩盖了这个雷，按 usage 裸跑
+必在服务器上炸。修复：默认值改 merged_dpo_model + 补 `[ -d ... ]` 前置检查
+（错误信息指向 merge_lora 下一步动作，P2 同款）。
+
+### 🟡 R12-3 evaluate.py hf 后端与 --model 帮助文本自相矛盾
+
+帮助文本说「必须传合并后完整模型目录」，实现却无条件
+`PeftModel.from_pretrained(base, model_path)` —— 传 merged 目录会因缺
+adapter_config.json 直接崩，传 adapter 目录反而能跑（与文本完全相反）。
+修复：对齐 P2 的 HFEngine 方案——检测到 adapter_config.json 才读其中的
+base_model_name_or_path 回退挂载，否则按完整权重加载；两种目录都能吃。
+
+### 🟡 R12-4 verl checkpoint 直接喂 vLLM 评估的前置检查
+
+run_pipeline.sh eval 阶段把 `outputs/grpo_model` 交给 vLLM，但 verl 的
+default_local_dir 是 `global_step_*/actor/` 布局（可能 FSDP 分片），顶层
+未必有 config.json。修复：评估前先验布局，缺失即报错并给出两条处置路径，
+不在深夜抛裸 traceback。
+
+### 🟡 R12-5 setup_server.sh 违背自家 D0-17 教训
+
+step[2/5] 的 pip 直连官方源（torch 的 cu124 索引无国内镜像只能直连，
+其余包没理由不走清华源）。已改为 P2 同款镜像写法。
+
+### 📝 低优先级清理
+
+- format_rate 口径描述漂移：docstring 写「提取出代码且解析出 objective」，
+  实现只查「提取到代码块」（执行成败另计入 status）—— 实现语义更合理
+  （写了代码=格式合规，跑崩=能力问题），改文档就实现；
+- grpo_train_trl.py 两处 import 从 for 循环体提到模块顶部；
+- build_dpo_pairs.build_rejections 的 sft_sample 参数从未使用，删除；
+- run_ablation.sh 一行死代码（`for spec in ...; do :; done`）删除。
+
+### ✅ 修复后状态
+
+```
+pytest 33/33 · bash -n 四脚本通过 · py_compile 通过
+```
+
+---
+
+## 2026-08-26 · Day 1（续）：第二轮 diff 复查 —— 修出来的 bug 被功能测试逮住
+
+> 按「改完必看 diff」惯例对 R12 系列修复做复查，并把重写的加载函数
+> 用微型随机模型做了**真实功能验证**（此前只 py_compile 过）。又抓到两个问题：
+
+### 🐛 R13-1 make_hf_generator 无条件 bf16 + device_map="auto" 在本机原生崩溃
+
+第一轮修复时照抄了旧代码的 `torch_dtype=bfloat16, device_map="auto"`。
+实测：CPU-only torch 上 accelerate 的 auto 分发直接 SIGABRT（无 Python 栈，
+`faulthandler` 都来不及——进程级 abort）。plain 加载与 `device_map="cpu"`
+均正常。修复：对齐 P2 HFEngine 的环境感知写法
+（cuda → bf16+auto，否则 fp32+cpu）。服务器行为不变，本地 hf 后端复活。
+
+方法论沉淀：**「编译通过」和「py_compile 通过」只证明语法，被重写的代码路径
+必须有最小功能测试**——这次是构造微型模型目录 + adapter 目录逐分支跑通才发现的。
+
+### 🔧 R13-2 adapter 记录的基座不存在时抛难懂的 HFValidationError
+
+adapter_config.json 里的 base_model_name_or_path 若指向不存在的本地路径，
+transformers 会把它误当 HF repo id，报出与问题无关的校验错误。补守卫：
+路径型基座（/ 或 ./ 开头）不存在时给出可执行指引（确认 download_models /
+或 merge 后传合并目录）；HF hub id 形态不受影响。
+
+### ✅ 功能验证矩阵（微型 Qwen3 随机模型，两仓共用一套构造）
+
+```
+P1 make_hf_generator: 完整模型目录 ✅ / adapter 目录(回退基座) ✅
+P2 HFEngine:          完整模型目录 ✅ / adapter 目录 ✅
+pytest 33/33 + 27/27 · dummy 评估链路复跑通过
+```
+
+附注：跨仓库功能脚本不能同进程跑——P1/P2 有同名顶层包(evaluation/configs)，
+sys.path 会串。分进程、各自 cwd 才干净。
+
+---
